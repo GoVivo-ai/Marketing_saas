@@ -306,9 +306,11 @@ export function LeadActivity({ leadId }: { leadId: string }) {
                   )}
                   <p
                     className="text-xs text-muted-foreground"
-                    title={format(new Date(item.at), "PPpp")}
+                    title={formatDistanceToNow(new Date(item.at), { addSuffix: true })}
                   >
-                    {formatDistanceToNow(new Date(item.at), { addSuffix: true })}
+                    <time dateTime={new Date(item.at).toISOString()} className="tabular-nums">
+                      {format(new Date(item.at), "MMM d, yyyy · h:mm a")}
+                    </time>
                     {item.actor ? ` · ${item.actor}` : ""}
                   </p>
                 </div>

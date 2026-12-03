@@ -109,7 +109,8 @@ export function LeadDetailSheet({
                 />
               </SheetTitle>
               <SheetDescription>
-                Received {formatDistanceToNow(lead.createdAt, { addSuffix: true })} via{" "}
+                Received {format(lead.createdAt, "MMM d, yyyy · h:mm a")} (
+                {formatDistanceToNow(lead.createdAt, { addSuffix: true })}) via{" "}
                 {platformLabel[lead.platform] ?? lead.platform}
               </SheetDescription>
               {claimedBy && (

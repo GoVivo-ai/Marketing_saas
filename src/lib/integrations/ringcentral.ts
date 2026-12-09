@@ -703,6 +703,8 @@ export async function smsHistoryForNumber(
   source: "team" | "agent";
   unreadable: number;
   names: Map<string, string>;
+  /** Why the team's extensions weren't read, when only the agent's was. */
+  fallbackReason?: "no_jwt" | "no_client";
 }> {
   const names = new Map<string, string>();
   if (await isAccountSyncConfigured()) {
@@ -738,6 +740,7 @@ export async function smsHistoryForNumber(
     const messages = [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
     return { messages, source: "team", unreadable, names };
   }
+  const fallbackReason = process.env.RINGCENTRAL_JWT?.trim() ? "no_client" : "no_jwt";
   const { accessToken } = await getValidAccessToken(userId);
   const messages = await fetchSmsWithNumber(accessToken, "~", phoneNumber, dateFrom);
   return {
@@ -745,5 +748,6 @@ export async function smsHistoryForNumber(
     source: "agent",
     unreadable: 0,
     names,
+    fallbackReason,
   };
 }

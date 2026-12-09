@@ -7,6 +7,15 @@ import { getLeadTextHistory, type LeadTextHistoryResult } from "@/lib/actions/le
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
+/** Why the team's extensions weren't read — so an admin knows what to fix. */
+function fallbackNote(reason: "no_jwt" | "no_client" | undefined): string {
+  if (reason === "no_jwt")
+    return "The company RingCentral credential (RINGCENTRAL_JWT) isn't set on this deployment.";
+  if (reason === "no_client")
+    return "The RingCentral app client ID isn't set for the active environment.";
+  return "";
+}
+
 /**
  * The lead's RingCentral text conversation (sent and received), read live
  * from RingCentral — including texts sent outside the platform. Mounted only
@@ -91,7 +100,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
           </p>
           {result.source === "agent" && (
             <p className="text-xs text-muted-foreground">
-              Only your own RingCentral extension was checked.
+              Only your own RingCentral extension was checked. {fallbackNote(result.fallbackReason)}
             </p>
           )}
         </div>
@@ -145,7 +154,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
       </ul>
       {result.source === "agent" && (
         <p className="text-xs text-muted-foreground">
-          Showing texts from your own RingCentral extension only.
+          Showing texts from your own RingCentral extension only. {fallbackNote(result.fallbackReason)}
         </p>
       )}
       {result.unreadable > 0 && (

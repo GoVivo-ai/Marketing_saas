@@ -1473,6 +1473,8 @@ export type LeadTextHistoryResult =
       source: "team" | "agent";
       /** Extensions RingCentral wouldn't let us read (the rest still show). */
       unreadable: number;
+      /** Why only the viewer's own extension was read. */
+      fallbackReason?: "no_jwt" | "no_client";
     }
   | { ok: false; reason: "no_phone" | "not_connected" | "no_permission" | "error"; message?: string };
 
@@ -1517,6 +1519,7 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
       })),
       source: r.source,
       unreadable: r.unreadable,
+      fallbackReason: r.fallbackReason,
     };
   } catch (err) {
     if (err instanceof RingCentralNotConnectedError) return { ok: false, reason: "not_connected" };

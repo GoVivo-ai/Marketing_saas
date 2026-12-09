@@ -1368,12 +1368,20 @@ export function ContactQueue({
                     key={`${w.item.id}-${w.eventId}`}
                     className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0 text-sm"
                   >
-                    <div className="min-w-0">
+                    {/* Click to review the lead in the detail panel — the
+                        queue stays where it is. */}
+                    <button
+                      type="button"
+                      onClick={() => openDetail(w.item.id)}
+                      disabled={detailLoading}
+                      title="Open lead details"
+                      className="-mx-1 min-w-0 flex-1 rounded-md px-1 py-1 text-left hover:bg-muted/60 disabled:cursor-wait"
+                    >
                       <p className="truncate font-medium">{w.item.name}</p>
                       <p className="truncate text-xs text-muted-foreground">
                         {OUTCOME_CHIPS.find((c) => c.outcome === w.outcome)?.label}
                       </p>
-                    </div>
+                    </button>
                     <Button
                       size="sm"
                       variant="ghost"

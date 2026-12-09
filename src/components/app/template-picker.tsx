@@ -13,6 +13,7 @@ import {
   type TemplateVars,
 } from "@/lib/message-templates";
 import { cn } from "@/lib/utils";
+import { SOFTPHONE_ATTR } from "@/lib/softphone-dismiss";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -88,6 +89,7 @@ export function TemplatePicker({
   onPick,
   size = "sm",
   data,
+  insidePhone,
 }: {
   channel: TemplateChannel;
   lead: LeadVars;
@@ -95,6 +97,11 @@ export function TemplatePicker({
   size?: "sm" | "xs";
   /** Already-loaded templates (from ComposeTools); loads its own otherwise. */
   data?: ReturnType<typeof useMessageTemplates>;
+  /**
+   * Rendered inside the floating softphone: the menu has to sit above the
+   * phone (which floats above sheets) and count as part of it.
+   */
+  insidePhone?: boolean;
 }) {
   const own = useMessageTemplates(data ? null : channel);
   const { templates, agent, loading } = data ?? own;
@@ -121,7 +128,12 @@ export function TemplatePicker({
         Use template
         <ChevronDown className="ml-1 h-3.5 w-3.5 opacity-60" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
+      <DropdownMenuContent
+        align="start"
+        className="w-72"
+        positionerClassName={insidePhone ? "z-[70]" : undefined}
+        {...(insidePhone ? { [SOFTPHONE_ATTR]: "" } : {})}
+      >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="text-xs text-muted-foreground">
             {channel === "sms" ? "SMS templates" : "Email templates"}

@@ -30,6 +30,7 @@ import { smsSegments } from "@/lib/message-templates";
 import { TemplatePicker } from "@/components/app/template-picker";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { SOFTPHONE_ATTR } from "@/lib/softphone-dismiss";
 import type { Softphone } from "./use-softphone";
 import type { PhoneTab, PhoneUi } from "./softphone-provider";
 
@@ -125,8 +126,9 @@ export function PhonePanel({ phone, ui }: { phone: Softphone; ui: PhoneUi }) {
         onClick={() => ui.open()}
         title={statusTitle(phone)}
         aria-label="Open phone"
+        {...{ [SOFTPHONE_ATTR]: "" }}
         className={cn(
-          "fixed bottom-4 right-4 z-50 flex h-12 w-12 items-center justify-center rounded-full border bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-105",
+          "fixed bottom-4 right-4 z-[60] flex h-12 w-12 items-center justify-center rounded-full border bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-105",
           call && "animate-pulse",
         )}
       >
@@ -140,8 +142,11 @@ export function PhonePanel({ phone, ui }: { phone: Softphone; ui: PhoneUi }) {
     <div
       role="dialog"
       aria-label="Vivo phone"
+      {...{ [SOFTPHONE_ATTR]: "" }}
       className={cn(
-        "fixed bottom-4 right-4 z-50 flex w-[21rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl",
+        // Above sheets and dialogs (z-50): the agent keeps the keypad in view
+        // while a lead's record is open beside it.
+        "fixed bottom-4 right-4 z-[60] flex w-[21rem] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl border bg-background shadow-2xl",
         ringingInbound && "border-success/50 ring-2 ring-success/25",
       )}
       style={{ height: "34rem", maxHeight: "calc(100vh - 2rem)" }}
@@ -536,6 +541,7 @@ function Messages({ ui }: { ui: PhoneUi }) {
           channel="sms"
           lead={{ name: who?.name ?? null }}
           size="xs"
+          insidePhone
           onPick={(f) => setText(f.body)}
         />
         <span className={cn("text-[11px] text-muted-foreground", seg.segments > 3 && "text-amber-600")}>

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { looksLikeSpam } from "@/lib/spam";
 import { sendMailAs } from "@/lib/mail-accounts";
 import { MailError, MailNotConnectedError } from "@/lib/integrations/mail";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
@@ -1332,6 +1333,9 @@ export async function createPublicLead(
 
   const parsed = parseLeadForm(formData);
   if ("error" in parsed) return { error: parsed.error };
+  // Links in the name or address: a bot. Pretend success, like the honeypot.
+  if (looksLikeSpam(parsed))
+    return { success: "Thanks! We received your information and will contact you shortly." };
 
   try {
     await insertManualLead(ws.id, parsed, "public_form");

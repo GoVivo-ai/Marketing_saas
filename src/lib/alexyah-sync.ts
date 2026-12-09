@@ -7,6 +7,7 @@ import {
 } from "@/lib/integrations/alexyah";
 import { geocodeCityCached } from "@/lib/integrations/geocode";
 import { resolveLeadRegion } from "@/lib/lead-region";
+import { looksLikeSpam } from "@/lib/spam";
 
 /**
  * Mirrors AlexYah's driver applications into the lead pipeline.
@@ -64,18 +65,9 @@ function normalizePhone(raw: string | null): string | null {
   return `+1${ten}`;
 }
 
-/**
- * Their portal has no captcha, and since Dec 2026 bots fill it with links in
- * the name fields ("Sofia_night visited you: https://share.google/…"). A real
- * applicant never puts a URL in their name or address.
- */
-const SPAM_PATTERN =
-  /(https?:\/\/|www\.|visited you|share\.google|t\.me\/|bit\.ly|\.(com|net|org|ru|xyz|top|site|online)\/)/i;
-
+/** Their portal has no captcha; bots fill it with links in the name fields. */
 export function isSpamApplication(a: AlexYahApplication): boolean {
-  return [a.firstName, a.lastName, a.city, a.state].some(
-    (v) => typeof v === "string" && SPAM_PATTERN.test(v),
-  );
+  return looksLikeSpam(a);
 }
 
 function fullName(a: AlexYahApplication): string {

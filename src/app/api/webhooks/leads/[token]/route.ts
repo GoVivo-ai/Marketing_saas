@@ -6,6 +6,7 @@ import {
   normaliseInbound,
   notifyInboundLead,
 } from "@/lib/inbound-leads";
+import { looksLikeSpam } from "@/lib/spam";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,8 @@ export async function POST(
   const lead = normaliseInbound(body);
   // An envelope for some other event: acknowledge so the sender doesn't retry.
   if (!lead) return NextResponse.json({ ok: true, ignored: true });
+  // Bot submission: acknowledge so the sender doesn't retry, but never store it.
+  if (looksLikeSpam(lead)) return NextResponse.json({ ok: true, ignored: "spam" });
   if (!lead.email && !lead.phone)
     return NextResponse.json(
       { error: "A lead needs at least an email or a phone" },

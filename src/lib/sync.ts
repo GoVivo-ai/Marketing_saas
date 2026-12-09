@@ -18,6 +18,7 @@ import {
 } from "@/lib/ai/lead-scoring";
 import { isAiConfigured } from "@/lib/ai/provider";
 import { runScoreAutomation } from "@/lib/automations";
+import { looksLikeSpam } from "@/lib/spam";
 
 export interface SyncStats {
   campaigns: number;
@@ -30,6 +31,8 @@ export interface SyncStats {
   /** How many newly-synced leads the AI engine scored this run. */
   leadsScored: number;
   leadsError?: string;
+  /** Bot submissions skipped (links in the name or city). */
+  spam?: number;
 }
 
 const dateStr = (d: Date) => d.toISOString().slice(0, 10);
@@ -362,6 +365,7 @@ export async function syncConnection(
   // 3) Leads — non-fatal: lead retrieval needs page access and can fail
   // independently of metrics.
   let leadCount = 0;
+  let spamCount = 0;
   let leadsError: string | undefined;
   // Leads that were actually inserted this run (not duplicates), so we only
   // pay for an AI score once per lead instead of on every re-sync.
@@ -386,6 +390,10 @@ export async function syncConnection(
   try {
     const leads = await connector.fetchLeads(creds, leadRange);
     for (const l of leads) {
+      if (looksLikeSpam({ name: l.name, city: findCity(l.formData) })) {
+        spamCount++;
+        continue;
+      }
       // Resolve the lead's campaign. If its campaign wasn't in the account-level
       // listing (e.g. archived/deleted) but the lead carries its details, create
       // the campaign on the fly so the lead can still be attributed.
@@ -556,5 +564,6 @@ export async function syncConnection(
     leads: leadCount,
     leadsScored,
     leadsError,
+    ...(spamCount ? { spam: spamCount } : {}),
   };
 }

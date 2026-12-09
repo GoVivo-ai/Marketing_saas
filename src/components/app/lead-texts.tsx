@@ -12,8 +12,14 @@ import { cn } from "@/lib/utils";
 function SourceNote({ result }: { result: Extract<LeadTextHistoryResult, { ok: true }> }) {
   return (
     <p className="text-xs text-muted-foreground">
-      Your own RingCentral texts with this lead.
-      {result.unreadable > 0 ? " RingCentral didn't allow reading part of your history." : ""}
+      {result.source === "team"
+        ? "The whole team's RingCentral texts with this lead."
+        : "Your own RingCentral texts with this lead."}
+      {result.unreadable > 0
+        ? result.source === "team"
+          ? ` ${result.unreadable} agent connection${result.unreadable === 1 ? "" : "s"} couldn't be read; their texts may be missing.`
+          : " RingCentral didn't allow reading part of your history."
+        : ""}
     </p>
   );
 }
@@ -138,6 +144,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
                       out ? "text-primary-foreground/70" : "text-muted-foreground",
                     )}
                   >
+                    {out && m.agent ? `${m.agent} · ` : ""}
                     {format(at, "h:mm a")}
                     {out && m.status && m.status !== "Delivered" && m.status !== "Sent"
                       ? ` · ${m.status}`

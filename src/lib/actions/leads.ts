@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { sendMailAs } from "@/lib/mail-accounts";
 import { MailError, MailNotConnectedError } from "@/lib/integrations/mail";
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { db, schema } from "@/lib/db";
 import { currentUser, isAgency, getWorkspaceRole } from "@/lib/permissions";
@@ -21,10 +21,12 @@ import {
   RingCentralNotConnectedError,
   RingCentralPermissionError,
   isAccountSyncConfigured,
+  smsHistoryAcrossAgents,
   smsHistoryForNumber,
   smsHistoryForTeam,
 } from "@/lib/integrations/ringcentral";
 import { isValidRcaPath } from "@/lib/rca";
+import { canSeeAllMessages } from "@/lib/message-visibility";
 import { CC_STATUS_LABEL, isCcStatus, type CcStatus } from "@/lib/cc";
 import {
   getLeadRowById,
@@ -1472,8 +1474,8 @@ export type LeadTextHistoryResult =
         /** The agent whose RingCentral extension holds the text, when known. */
         agent: string | null;
       }[];
-      /** Always the viewer's own messages — agents never see a teammate's. */
-      source: "own";
+      /** own = the viewer's messages only; team = everyone's (only for canSeeAllMessages). */
+      source: "own" | "team";
       /** Extensions RingCentral wouldn't let us read. */
       unreadable: number;
     }
@@ -1484,9 +1486,10 @@ export type LeadTextHistoryResult =
  * received), straight from RingCentral — up to a year back, so texts sent
  * outside the platform (the RingCentral app, a desk phone) show up too.
  *
- * Agents only ever see their own messages: never a teammate's. With the
- * account credential the viewer's mapped extension is read; otherwise the
- * viewer's own RingCentral connection.
+ * Everyone sees only their own messages — never a teammate's — except the
+ * users canSeeAllMessages() names, who see the whole workspace's. With the
+ * account credential extensions are read directly; otherwise each person's
+ * own RingCentral connection.
  */
 export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistoryResult> {
   const { lead, userId } = await requireLeadAccess(leadId);
@@ -1506,6 +1509,7 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
     status: string | null;
   }) => ({ id: m.id, direction: m.direction, at: m.at, text: m.text, status: m.status, agent: null });
   try {
+    if (canSeeAllMessages(userId)) return await teamTextHistory(lead.workspaceId, userId, e164, since);
     if (await isAccountSyncConfigured()) {
       const own = await db()
         .select({ extensionId: schema.rcExtensions.extensionId })
@@ -1528,3 +1532,68 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
     return { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
   }
 }
+
+/**
+ * The whole workspace's texts with a lead, labeled by agent. Only for the
+ * users canSeeAllMessages() names — getLeadTextHistory checks before calling.
+ */
+async function teamTextHistory(
+  workspaceId: string,
+  viewerId: string,
+  e164: string,
+  since: Date,
+): Promise<LeadTextHistoryResult> {
+  if (await isAccountSyncConfigured()) {
+    const extensions = await db()
+      .select({ extensionId: schema.rcExtensions.extensionId, name: schema.users.name })
+      .from(schema.rcExtensions)
+      .innerJoin(schema.users, eq(schema.users.id, schema.rcExtensions.userId));
+    const agentByExtension = new Map(extensions.map((e) => [e.extensionId, e.name]));
+    const r = await smsHistoryForTeam(
+      e164,
+      since,
+      extensions.map((e) => e.extensionId),
+    );
+    return {
+      ok: true,
+      messages: r.messages.map((m) => ({
+        id: m.id,
+        direction: m.direction,
+        at: m.at,
+        text: m.text,
+        status: m.status,
+        agent: agentByExtension.get(m.extensionId) ?? r.names.get(m.extensionId) ?? null,
+      })),
+      source: "team",
+      unreadable: r.unreadable,
+    };
+  }
+  // The workspace's agents who connected RingCentral in Vivo, plus the viewer.
+  const agents = await db()
+    .select({ id: schema.users.id, name: schema.users.name })
+    .from(schema.users)
+    .innerJoin(schema.workspaceMembers, eq(schema.workspaceMembers.userId, schema.users.id))
+    .where(
+      and(
+        eq(schema.workspaceMembers.workspaceId, workspaceId),
+        isNotNull(schema.users.rcRefreshTokenEnc),
+      ),
+    );
+  const nameById = new Map(agents.map((a) => [a.id, a.name]));
+  const ids = new Set([viewerId, ...agents.map((a) => a.id)]);
+  const r = await smsHistoryAcrossAgents([...ids], e164, since);
+  return {
+    ok: true,
+    messages: r.messages.map((m) => ({
+      id: m.id,
+      direction: m.direction,
+      at: m.at,
+      text: m.text,
+      status: m.status,
+      agent: nameById.get(m.userId) ?? null,
+    })),
+    source: "team",
+    unreadable: r.unreadable,
+  };
+}
+

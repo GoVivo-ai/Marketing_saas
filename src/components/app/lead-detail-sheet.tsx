@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { LeadInfoEditor } from "@/components/app/lead-info-editor";
 import { LeadStagePicker } from "@/components/app/lead-stage-picker";
 import { LeadActivity } from "@/components/app/lead-activity";
+import { LeadTexts } from "@/components/app/lead-texts";
 import { LeadDisqualify } from "@/components/app/lead-disqualify";
 import { cn } from "@/lib/utils";
 import type { LeadRow, LeadGeo } from "@/lib/data";
@@ -130,8 +131,17 @@ export function LeadDetailSheet({
             >
               <TabsList className="mx-4 mt-4 w-[calc(100%-2rem)]">
                 <TabsTrigger value="activity">Activity</TabsTrigger>
+                <TabsTrigger value="texts">Texts</TabsTrigger>
                 <TabsTrigger value="details">Details</TabsTrigger>
               </TabsList>
+
+              {/* The RingCentral text conversation, read live when opened. */}
+              <TabsContent
+                value="texts"
+                className="min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-6"
+              >
+                <LeadTexts key={`texts-${lead.id}`} leadId={lead.id} />
+              </TabsContent>
 
               {/* Working area — log calls, notes and the disqualification reason. */}
               <TabsContent

@@ -17,6 +17,11 @@ import {
   normalizeE164,
   NoProviderConnectedError,
 } from "@/lib/integrations/telephony";
+import {
+  RingCentralNotConnectedError,
+  RingCentralPermissionError,
+  smsHistoryForNumber,
+} from "@/lib/integrations/ringcentral";
 import { isValidRcaPath } from "@/lib/rca";
 import { CC_STATUS_LABEL, isCcStatus, type CcStatus } from "@/lib/cc";
 import {
@@ -1450,4 +1455,38 @@ export async function canSendSmsInApp(): Promise<boolean> {
   const userId = session?.user?.id;
   if (!userId) return false;
   return (await getActiveProvider(userId)) !== null;
+}
+
+
+export type LeadTextHistoryResult =
+  | {
+      ok: true;
+      messages: { id: string; direction: "inbound" | "outbound"; at: string; text: string; status: string | null }[];
+      source: "agent" | "account";
+    }
+  | { ok: false; reason: "no_phone" | "not_connected" | "no_permission" | "error"; message?: string };
+
+/**
+ * The lead's RingCentral text history (sent and received), straight from
+ * RingCentral's message store — up to a year back, so texts sent outside the
+ * platform (the RingCentral app, a desk phone) show up too.
+ */
+export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistoryResult> {
+  const { lead, userId } = await requireLeadAccess(leadId);
+  if (!lead.phone) return { ok: false, reason: "no_phone" };
+  let e164: string;
+  try {
+    e164 = normalizeE164(lead.phone);
+  } catch {
+    return { ok: false, reason: "no_phone" };
+  }
+  const since = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+  try {
+    const r = await smsHistoryForNumber(userId, e164, since);
+    return { ok: true, messages: r.messages, source: r.source };
+  } catch (err) {
+    if (err instanceof RingCentralNotConnectedError) return { ok: false, reason: "not_connected" };
+    if (err instanceof RingCentralPermissionError) return { ok: false, reason: "no_permission" };
+    return { ok: false, reason: "error", message: err instanceof Error ? err.message : String(err) };
+  }
 }

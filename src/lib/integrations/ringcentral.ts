@@ -604,3 +604,99 @@ export async function sendSms(
   )) as { id: string };
   return res;
 }
+
+// ── SMS history (message store) ──────────────────────────────────────────
+
+export interface RcSmsMessage {
+  id: string;
+  direction: "inbound" | "outbound";
+  at: string;
+  text: string;
+  status: string | null;
+}
+
+/** The RingCentral app lacks the ReadMessages permission. */
+export class RingCentralPermissionError extends RingCentralError {
+  constructor() {
+    super("The RingCentral app needs the ReadMessages permission to show text history.");
+    this.name = "RingCentralPermissionError";
+  }
+}
+
+/**
+ * Texts sent to and received from one number, oldest first, read from the
+ * message store of the extension the token belongs to. The message store
+ * defaults to the last 24 hours, so the window is always explicit.
+ */
+async function fetchSmsWithNumber(
+  accessToken: string,
+  phoneNumber: string,
+  dateFrom: Date,
+): Promise<RcSmsMessage[]> {
+  const cfg = await rcConfig();
+  const out: RcSmsMessage[] = [];
+  const params = new URLSearchParams({
+    messageType: "SMS",
+    phoneNumber,
+    dateFrom: dateFrom.toISOString(),
+    perPage: "100",
+  });
+  let url: string | null =
+    `${cfg.server}/restapi/v1.0/account/~/extension/~/message-store?${params}`;
+  for (let page = 0; url && page < 5; page++) {
+    const res: Response = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      if (res.status === 403 && /ReadMessages|CMN-408|permission/i.test(text))
+        throw new RingCentralPermissionError();
+      throw new RingCentralError(`Message store ${res.status}: ${text.slice(0, 300)}`);
+    }
+    const data = (await res.json()) as {
+      records?: {
+        id?: number | string;
+        direction?: string;
+        creationTime?: string;
+        subject?: string;
+        messageStatus?: string;
+      }[];
+      navigation?: { nextPage?: { uri?: string } };
+    };
+    for (const r of data.records ?? []) {
+      if (r.id == null || !r.creationTime) continue;
+      out.push({
+        id: String(r.id),
+        direction: r.direction === "Inbound" ? "inbound" : "outbound",
+        at: r.creationTime,
+        text: r.subject ?? "",
+        status: r.messageStatus ?? null,
+      });
+    }
+    url = data.navigation?.nextPage?.uri ?? null;
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/**
+ * A lead's text history with RingCentral: through the agent's own connected
+ * RingCentral when there is one, otherwise the account credential the
+ * nightly sync uses. `source` says which, so the UI can be honest about it.
+ */
+export async function smsHistoryForNumber(
+  userId: string,
+  phoneNumber: string,
+  dateFrom: Date,
+): Promise<{ messages: RcSmsMessage[]; source: "agent" | "account" }> {
+  let token: string;
+  let source: "agent" | "account" = "agent";
+  try {
+    token = (await getValidAccessToken(userId)).accessToken;
+  } catch (err) {
+    if (!(err instanceof RingCentralNotConnectedError) || !(await isAccountSyncConfigured()))
+      throw err;
+    token = await jwtAccessToken();
+    source = "account";
+  }
+  return { messages: await fetchSmsWithNumber(token, phoneNumber, dateFrom), source };
+}

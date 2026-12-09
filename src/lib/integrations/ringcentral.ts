@@ -613,6 +613,8 @@ export interface RcSmsMessage {
   at: string;
   text: string;
   status: string | null;
+  /** The extension whose message store held it ("~" = the token's own). */
+  extensionId: string;
 }
 
 /** The RingCentral app lacks the ReadMessages permission. */
@@ -624,12 +626,13 @@ export class RingCentralPermissionError extends RingCentralError {
 }
 
 /**
- * Texts sent to and received from one number, oldest first, read from the
- * message store of the extension the token belongs to. The message store
- * defaults to the last 24 hours, so the window is always explicit.
+ * Texts sent to and received from one number in one extension's message
+ * store. The message store defaults to the last 24 hours, so the window is
+ * always explicit.
  */
 async function fetchSmsWithNumber(
   accessToken: string,
+  extensionId: string,
   phoneNumber: string,
   dateFrom: Date,
 ): Promise<RcSmsMessage[]> {
@@ -642,15 +645,14 @@ async function fetchSmsWithNumber(
     perPage: "100",
   });
   let url: string | null =
-    `${cfg.server}/restapi/v1.0/account/~/extension/~/message-store?${params}`;
-  for (let page = 0; url && page < 5; page++) {
+    `${cfg.server}/restapi/v1.0/account/~/extension/${encodeURIComponent(extensionId)}/message-store?${params}`;
+  for (let page = 0; url && page < 3; page++) {
     const res: Response = await fetch(url, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
     if (!res.ok) {
       const text = await res.text();
-      if (res.status === 403 && /ReadMessages|CMN-408|permission/i.test(text))
-        throw new RingCentralPermissionError();
+      if (res.status === 403) throw new RingCentralPermissionError();
       throw new RingCentralError(`Message store ${res.status}: ${text.slice(0, 300)}`);
     }
     const data = (await res.json()) as {
@@ -671,32 +673,58 @@ async function fetchSmsWithNumber(
         at: r.creationTime,
         text: r.subject ?? "",
         status: r.messageStatus ?? null,
+        extensionId,
       });
     }
     url = data.navigation?.nextPage?.uri ?? null;
   }
-  return out.sort((a, b) => a.at.localeCompare(b.at));
+  return out;
 }
 
 /**
- * A lead's text history with RingCentral: through the agent's own connected
- * RingCentral when there is one, otherwise the account credential the
- * nightly sync uses. `source` says which, so the UI can be honest about it.
+ * A lead's text history with RingCentral, oldest first.
+ *
+ * RingCentral keeps texts per extension, so one agent's store never shows
+ * what a teammate sent. With the account credential (an admin JWT) every
+ * given extension is read and merged; without it, only the agent's own
+ * connected extension can be read. `source` says which, so the UI can be
+ * honest about what it is showing.
  */
 export async function smsHistoryForNumber(
   userId: string,
   phoneNumber: string,
   dateFrom: Date,
-): Promise<{ messages: RcSmsMessage[]; source: "agent" | "account" }> {
-  let token: string;
-  let source: "agent" | "account" = "agent";
-  try {
-    token = (await getValidAccessToken(userId)).accessToken;
-  } catch (err) {
-    if (!(err instanceof RingCentralNotConnectedError) || !(await isAccountSyncConfigured()))
-      throw err;
-    token = await jwtAccessToken();
-    source = "account";
+  extensionIds: string[],
+): Promise<{ messages: RcSmsMessage[]; source: "team" | "agent"; unreadable: number }> {
+  if (extensionIds.length > 0 && (await isAccountSyncConfigured())) {
+    const token = await jwtAccessToken();
+    const results: RcSmsMessage[][] = [];
+    let unreadable = 0;
+    let lastError: unknown = null;
+    const queue = [...new Set(extensionIds)];
+    const worker = async () => {
+      for (let ext = queue.shift(); ext; ext = queue.shift()) {
+        try {
+          results.push(await fetchSmsWithNumber(token, ext, phoneNumber, dateFrom));
+        } catch (err) {
+          unreadable++;
+          lastError = err;
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+    // Every extension refused: report why rather than an empty history.
+    if (results.length === 0 && lastError) throw lastError;
+    const byId = new Map<string, RcSmsMessage>();
+    for (const m of results.flat()) byId.set(m.id, m);
+    const messages = [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
+    return { messages, source: "team", unreadable };
   }
-  return { messages: await fetchSmsWithNumber(token, phoneNumber, dateFrom), source };
+  const { accessToken } = await getValidAccessToken(userId);
+  const messages = await fetchSmsWithNumber(accessToken, "~", phoneNumber, dateFrom);
+  return {
+    messages: messages.sort((a, b) => a.at.localeCompare(b.at)),
+    source: "agent",
+    unreadable: 0,
+  };
 }

@@ -1461,15 +1461,25 @@ export async function canSendSmsInApp(): Promise<boolean> {
 export type LeadTextHistoryResult =
   | {
       ok: true;
-      messages: { id: string; direction: "inbound" | "outbound"; at: string; text: string; status: string | null }[];
-      source: "agent" | "account";
+      messages: {
+        id: string;
+        direction: "inbound" | "outbound";
+        at: string;
+        text: string;
+        status: string | null;
+        /** The agent whose RingCentral extension holds the text, when known. */
+        agent: string | null;
+      }[];
+      source: "team" | "agent";
+      /** Extensions RingCentral wouldn't let us read (the rest still show). */
+      unreadable: number;
     }
   | { ok: false; reason: "no_phone" | "not_connected" | "no_permission" | "error"; message?: string };
 
 /**
  * The lead's RingCentral text history (sent and received), straight from
- * RingCentral's message store — up to a year back, so texts sent outside the
- * platform (the RingCentral app, a desk phone) show up too.
+ * RingCentral — up to a year back, across every agent's extension, so texts
+ * sent outside the platform (the RingCentral app, a desk phone) show up too.
  */
 export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistoryResult> {
   const { lead, userId } = await requireLeadAccess(leadId);
@@ -1480,10 +1490,33 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
   } catch {
     return { ok: false, reason: "no_phone" };
   }
+  // Agents' extensions, as the call sync mapped them.
+  const extensions = await db()
+    .select({ extensionId: schema.rcExtensions.extensionId, name: schema.users.name })
+    .from(schema.rcExtensions)
+    .innerJoin(schema.users, eq(schema.users.id, schema.rcExtensions.userId));
+  const agentByExtension = new Map(extensions.map((e) => [e.extensionId, e.name]));
   const since = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
   try {
-    const r = await smsHistoryForNumber(userId, e164, since);
-    return { ok: true, messages: r.messages, source: r.source };
+    const r = await smsHistoryForNumber(
+      userId,
+      e164,
+      since,
+      extensions.map((e) => e.extensionId),
+    );
+    return {
+      ok: true,
+      messages: r.messages.map((m) => ({
+        id: m.id,
+        direction: m.direction,
+        at: m.at,
+        text: m.text,
+        status: m.status,
+        agent: agentByExtension.get(m.extensionId) ?? null,
+      })),
+      source: r.source,
+      unreadable: r.unreadable,
+    };
   } catch (err) {
     if (err instanceof RingCentralNotConnectedError) return { ok: false, reason: "not_connected" };
     if (err instanceof RingCentralPermissionError) return { ok: false, reason: "no_permission" };

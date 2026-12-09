@@ -89,6 +89,11 @@ export function LeadTexts({ leadId }: { leadId: string }) {
           <p className="text-sm text-muted-foreground">
             No texts with this number in the last 12 months.
           </p>
+          {result.source === "agent" && (
+            <p className="text-xs text-muted-foreground">
+              Only your own RingCentral extension was checked.
+            </p>
+          )}
         </div>
       </div>
     );
@@ -126,6 +131,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
                       out ? "text-primary-foreground/70" : "text-muted-foreground",
                     )}
                   >
+                    {out && m.agent ? `${m.agent} · ` : ""}
                     {format(at, "h:mm a")}
                     {out && m.status && m.status !== "Delivered" && m.status !== "Sent"
                       ? ` · ${m.status}`
@@ -137,9 +143,15 @@ export function LeadTexts({ leadId }: { leadId: string }) {
           );
         })}
       </ul>
-      {result.source === "account" && (
+      {result.source === "agent" && (
         <p className="text-xs text-muted-foreground">
-          Shown from the company RingCentral account — connect your own RingCentral in Settings to see your extension&apos;s texts.
+          Showing texts from your own RingCentral extension only.
+        </p>
+      )}
+      {result.unreadable > 0 && (
+        <p className="text-xs text-muted-foreground">
+          RingCentral didn&apos;t allow reading {result.unreadable} agent extension
+          {result.unreadable === 1 ? "" : "s"}; their texts may be missing.
         </p>
       )}
     </div>

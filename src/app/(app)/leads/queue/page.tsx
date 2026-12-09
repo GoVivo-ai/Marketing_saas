@@ -2,19 +2,24 @@ import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { ContactQueue } from "@/components/app/contact-queue";
 import { WaitingList } from "@/components/app/waiting-list";
+import { WorkedDayPicker, WorkedList } from "@/components/app/worked-list";
 import { DateRangePicker } from "@/components/app/date-range-picker";
 import { LeadsFilter, LeadsMultiFilter } from "@/components/app/leads-filter";
 import { LeadsSearch } from "@/components/app/leads-search";
 import { auth } from "@/lib/auth";
 import {
   FOLLOW_UP_AFTER_DAYS,
+  countWorkedLeads,
   getActivePrioritiesFor,
   getContactQueue,
   getQueueAdsetOptions,
   getQueueGeoOptions,
+  getWorkspaceAgentOptions,
   getWorkspaceCriteria,
   getWorkspaceContext,
+  getWorkedLeads,
 } from "@/lib/data";
+import { businessDay } from "@/lib/business-time";
 import { resolveDateRange } from "@/lib/date-range";
 import { canManageWorkspace, requireLeadsAccess } from "@/lib/permissions";
 import { Button } from "@/components/ui/button";
@@ -90,6 +95,9 @@ export default async function ContactQueuePage({
     from?: string;
     to?: string;
     filter?: string;
+    /** Worked view: agents (comma-separated user ids) and business day. */
+    agent?: string;
+    day?: string;
   }>;
 }) {
   await requireLeadsAccess();
@@ -103,9 +111,17 @@ export default async function ContactQueuePage({
     sp.filter === "follow_up" ||
     sp.filter === "new" ||
     sp.filter === "waiting" ||
-    sp.filter === "priority"
+    sp.filter === "priority" ||
+    sp.filter === "worked"
       ? sp.filter
       : null;
+  // Worked view: which business day (Pacific, like the reports) and agents.
+  const today = businessDay(new Date());
+  const day =
+    sp.day && /^\d{4}-\d{2}-\d{2}$/.test(sp.day) && sp.day <= today
+      ? sp.day
+      : today;
+  const agents = sp.agent ? sp.agent.split(",").filter(Boolean) : [];
   const resolved = resolveDateRange(sp, {
     presets: [7, 30, 90],
     defaultPreset: DEFAULT_RANGE,
@@ -128,7 +144,7 @@ export default async function ContactQueuePage({
   const activePriorities = active
     ? await getActivePrioritiesFor(active.id, session?.user?.id ?? "")
     : [];
-  const [queue, adsets, geo, workspaceCriteria, canManage] = active
+  const [queue, adsets, geo, workspaceCriteria, canManage, workedToday] = active
     ? await Promise.all([
         getContactQueue(active.id, {
           adsetId,
@@ -137,12 +153,13 @@ export default async function ContactQueuePage({
           q,
           start: resolved.start,
           end: resolved.end,
-          bucket: filter === "waiting" ? null : filter,
+          bucket: filter === "waiting" || filter === "worked" ? null : filter,
         }),
         getQueueAdsetOptions(active.id),
         getQueueGeoOptions(active.id),
         getWorkspaceCriteria(active.id),
         canManageWorkspace(active.id),
+        countWorkedLeads(active.id, today),
       ])
     : [
         {
@@ -158,7 +175,16 @@ export default async function ContactQueuePage({
         [],
         null,
         false,
+        0,
       ];
+  // Only loaded when the Worked view is open.
+  const [worked, agentOptions] =
+    active && filter === "worked"
+      ? await Promise.all([
+          getWorkedLeads(active.id, { day, agents }),
+          getWorkspaceAgentOptions(active.id),
+        ])
+      : [[], []];
 
   // Location filter options: states from every geo pair; cities narrowed to
   // the selected states (cascading, like the campaign explorer).
@@ -191,6 +217,11 @@ export default async function ContactQueuePage({
     if (sp.from) p.set("from", sp.from);
     if (sp.to) p.set("to", sp.to);
     if (f) p.set("filter", f);
+    // The Worked view keeps its own agent/day picks while it stays open.
+    if (f === "worked") {
+      if (sp.agent) p.set("agent", sp.agent);
+      if (sp.day) p.set("day", sp.day);
+    }
     const qs = p.toString();
     return `/leads/queue${qs ? `?${qs}` : ""}`;
   };
@@ -288,7 +319,7 @@ export default async function ContactQueuePage({
       <div
         className={cn(
           "grid gap-4",
-          activePriorities.length > 0 ? "md:grid-cols-4" : "md:grid-cols-3",
+          activePriorities.length > 0 ? "md:grid-cols-5" : "md:grid-cols-4",
         )}
       >
         {activePriorities.length > 0 && (
@@ -321,9 +352,34 @@ export default async function ContactQueuePage({
           href={hrefWith("waiting")}
           active={filter === "waiting"}
         />
+        <StatCard
+          label="Worked today"
+          value={workedToday}
+          hint="Leads touched today — by agent and day"
+          href={hrefWith("worked")}
+          active={filter === "worked"}
+        />
       </div>
 
-      {filter && (
+      {filter === "worked" ? (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="font-medium">
+            {`Showing leads worked ${day === today ? "today" : `on ${day}`} (${worked.length})`}
+          </span>
+          <LeadsMultiFilter
+            param="agent"
+            icon="agent"
+            title="Agent"
+            allLabel="All agents"
+            activeValues={agents}
+            options={agentOptions.map((a) => ({ value: a.id, label: a.name }))}
+          />
+          <WorkedDayPicker day={day} today={today} />
+          <Link href={hrefWith(null)} className="text-primary hover:underline">
+            Back to the queue
+          </Link>
+        </div>
+      ) : filter && (
         <div className="flex items-center gap-3 text-sm">
           <span className="font-medium">
             {filter === "follow_up"
@@ -340,7 +396,9 @@ export default async function ContactQueuePage({
         </div>
       )}
 
-      {filter === "waiting" ? (
+      {filter === "worked" ? (
+        <WorkedList items={worked} />
+      ) : filter === "waiting" ? (
         <WaitingList items={queue.waiting} />
       ) : (
         // Keyed by the filters so a slice change resets the client-side list.

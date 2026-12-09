@@ -30,7 +30,11 @@ import {
 import { MIN_VEHICLE_YEAR, vehicleAnswer } from "@/lib/vehicle";
 import { scheduleAnswer, type ScheduleAnswer } from "@/lib/schedule";
 import { LEAD_CLAIM_TTL_MS } from "@/lib/outreach";
-import { businessDay } from "@/lib/business-time";
+import {
+  businessDay,
+  endOfBusinessDay,
+  startOfBusinessDay,
+} from "@/lib/business-time";
 
 /**
  * Ad platforms deliver campaign names in snake/underscore case
@@ -1811,6 +1815,131 @@ export async function getWorkspaceAgentOptions(
   return rows
     .filter((r): r is { id: string; name: string } => !!r.name)
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** One contact attempt on a worked lead (call / SMS / email / WhatsApp). */
+export interface WorkedAttempt {
+  at: Date;
+  channel: string;
+  /** Logged outcome; platform-placed touches carry none until the agent logs it. */
+  outcome: string | null;
+  agent: string | null;
+}
+
+/** A lead the team touched on a given day, with every attempt of that day. */
+export interface WorkedLead {
+  id: string;
+  name: string;
+  phone: string | null;
+  campaign: string | null;
+  stageName: string | null;
+  stageColor: string | null;
+  /** Pending callback time (null once it has passed). */
+  callBackAt: Date | null;
+  /** That day's attempts, oldest first — so morning vs. afternoon reads at a glance. */
+  attempts: WorkedAttempt[];
+}
+
+const WORKED_CHANNELS = ["call", "sms", "email", "whatsapp"];
+
+/**
+ * Leads worked on one business day (Pacific, like the reports), optionally
+ * by a set of agents: every contact attempt of that day, grouped per lead,
+ * newest activity first. Lets a supervisor or agent see who was tried in the
+ * morning without an answer and try them again at the opposite time of day.
+ */
+export async function getWorkedLeads(
+  workspaceId: string,
+  opts: { day: string; agents?: string[] | null },
+): Promise<WorkedLead[]> {
+  if (!isDatabaseConfigured()) return [];
+  const start = startOfBusinessDay(opts.day);
+  const end = endOfBusinessDay(opts.day);
+  const rows = await db()
+    .select({
+      leadId: schema.leads.id,
+      name: schema.leads.name,
+      phone: schema.leads.phone,
+      campaign: schema.campaigns.name,
+      stageName: schema.stages.name,
+      stageColor: schema.stages.color,
+      callBackAt: schema.leads.callBackAt,
+      at: schema.leadEvents.createdAt,
+      channel: schema.leadEvents.type,
+      payload: schema.leadEvents.payload,
+      agent: schema.users.name,
+    })
+    .from(schema.leadEvents)
+    .innerJoin(schema.leads, eq(schema.leadEvents.leadId, schema.leads.id))
+    .leftJoin(schema.campaigns, eq(schema.leads.campaignId, schema.campaigns.id))
+    .leftJoin(schema.stages, eq(schema.leads.stageId, schema.stages.id))
+    .leftJoin(schema.users, eq(schema.leadEvents.userId, schema.users.id))
+    .where(
+      and(
+        eq(schema.leads.workspaceId, workspaceId),
+        inArray(schema.leadEvents.type, WORKED_CHANNELS),
+        gte(schema.leadEvents.createdAt, start),
+        lte(schema.leadEvents.createdAt, end),
+        opts.agents?.length
+          ? inArray(schema.leadEvents.userId, opts.agents)
+          : undefined,
+      ),
+    )
+    .orderBy(asc(schema.leadEvents.createdAt))
+    .limit(5000);
+
+  const now = Date.now();
+  const byLead = new Map<string, WorkedLead>();
+  for (const r of rows) {
+    const payload = (r.payload ?? {}) as Record<string, unknown>;
+    let lead = byLead.get(r.leadId);
+    if (!lead) {
+      lead = {
+        id: r.leadId,
+        name: r.name ?? "Unknown",
+        phone: r.phone,
+        campaign: formatCampaignName(r.campaign) || null,
+        stageName: r.stageName,
+        stageColor: r.stageColor,
+        // Only a callback still ahead is worth showing.
+        callBackAt:
+          r.callBackAt && r.callBackAt.getTime() > now ? r.callBackAt : null,
+        attempts: [],
+      };
+      byLead.set(r.leadId, lead);
+    }
+    lead.attempts.push({
+      at: r.at,
+      channel: r.channel,
+      outcome: typeof payload.outcome === "string" ? payload.outcome : null,
+      agent: r.agent,
+    });
+  }
+  const last = (l: WorkedLead) => l.attempts[l.attempts.length - 1].at.getTime();
+  return [...byLead.values()].sort((a, b) => last(b) - last(a));
+}
+
+/** How many distinct leads were worked on a business day (the queue's tile). */
+export async function countWorkedLeads(
+  workspaceId: string,
+  day: string,
+): Promise<number> {
+  if (!isDatabaseConfigured()) return 0;
+  const [row] = await db()
+    .select({
+      n: sql<number>`count(distinct ${schema.leadEvents.leadId})::int`,
+    })
+    .from(schema.leadEvents)
+    .innerJoin(schema.leads, eq(schema.leadEvents.leadId, schema.leads.id))
+    .where(
+      and(
+        eq(schema.leads.workspaceId, workspaceId),
+        inArray(schema.leadEvents.type, WORKED_CHANNELS),
+        gte(schema.leadEvents.createdAt, startOfBusinessDay(day)),
+        lte(schema.leadEvents.createdAt, endOfBusinessDay(day)),
+      ),
+    );
+  return row?.n ?? 0;
 }
 
 /**

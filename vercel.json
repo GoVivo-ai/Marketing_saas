@@ -7,6 +7,14 @@
     {
       "path": "/api/cron/dispatch-sync",
       "schedule": "10 6 * * *"
+    },
+    {
+      "path": "/api/cron/post-sync",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/cron/call-logs",
+      "schedule": "30 9 * * *"
     }
   ]
 }

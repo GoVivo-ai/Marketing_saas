@@ -81,6 +81,12 @@ export async function syncConnection(
      * reusing the maps already in the DB — the webhook's fast path.
      */
     leadsOnly?: boolean;
+    /**
+     * Lead window in days, when shorter than `days`. Leads are idempotent, so
+     * the nightly run only needs the last few days — re-upserting a whole
+     * month of leads row by row is what pushed it past the 300 s limit.
+     */
+    leadDays?: number;
   } = {},
 ): Promise<SyncStats> {
   const leadsOnly = opts.leadsOnly === true;
@@ -115,6 +121,13 @@ export async function syncConnection(
   const until = new Date();
   const since = new Date(until.getTime() - (opts.days ?? 30) * 86_400_000);
   const range = { since: dateStr(since), until: dateStr(until) };
+  const leadRange =
+    opts.leadDays && opts.leadDays < (opts.days ?? 30)
+      ? {
+          since: dateStr(new Date(until.getTime() - opts.leadDays * 86_400_000)),
+          until: range.until,
+        }
+      : range;
 
   // 1) Campaigns
   const campaigns = leadsOnly ? [] : await connector.listCampaigns(creds);
@@ -371,7 +384,7 @@ export async function syncConnection(
     .orderBy(asc(schema.stages.position))
     .limit(1);
   try {
-    const leads = await connector.fetchLeads(creds, range);
+    const leads = await connector.fetchLeads(creds, leadRange);
     for (const l of leads) {
       // Resolve the lead's campaign. If its campaign wasn't in the account-level
       // listing (e.g. archived/deleted) but the lead carries its details, create

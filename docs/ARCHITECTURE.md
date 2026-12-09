@@ -50,7 +50,11 @@ the session + workspace id and enforce membership before touching tables.
    each active connection the platform connector pulls campaigns, daily
    metrics and leads, normalized to the shapes in
    `src/lib/integrations/types.ts`, and upserts them (idempotent on
-   external ids + dates).
+   external ids + dates). Connections sync in parallel; leads use a 7-day
+   window, campaigns and metrics 30 days. The AlexYah hiring portal and the
+   AI score drain run in `/api/cron/post-sync`, RingCentral call logs in
+   `/api/cron/call-logs`, each in its own invocation so none can push the
+   others past the 300 s function limit.
 3. **Score** — each new lead passes through AI lead scoring (Claude Haiku —
    cheap, fast) and lands in the unified inbox pre-prioritized.
 4. **Analyze** — a daily job aggregates week-over-week metrics per workspace

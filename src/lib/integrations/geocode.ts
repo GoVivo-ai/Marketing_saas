@@ -10,12 +10,18 @@ const USER_AGENT = "vivo-marketing-os/1.0 (geo targeting map)";
 const MIN_INTERVAL_MS = 1100;
 
 let lastCall = 0;
+// Callers queue on one chain, so connections syncing in parallel still hit
+// Nominatim one at a time instead of reading the same lastCall and firing together.
+let queue: Promise<void> = Promise.resolve();
 
-async function throttle() {
-  const now = Date.now();
-  const wait = lastCall + MIN_INTERVAL_MS - now;
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastCall = Date.now();
+function throttle(): Promise<void> {
+  const turn = queue.then(async () => {
+    const wait = lastCall + MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastCall = Date.now();
+  });
+  queue = turn;
+  return turn;
 }
 
 export interface LatLng {

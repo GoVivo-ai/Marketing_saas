@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { db, schema, isDatabaseConfigured } from "@/lib/db";
+import { businessDay } from "@/lib/business-time";
 import { hasFullAccess } from "@/lib/mcp/server";
 import {
   buildStageHistory,
@@ -42,7 +43,9 @@ export async function GET(request: Request) {
       end: new Date(t.e),
       reachedStage: t.r ?? null,
     });
-    const name = `stage-history-${ws?.slug ?? "workspace"}-${t.s.slice(0, 10)}_${t.e.slice(0, 10)}.csv`;
+    // Name by the business days asked for (the range ends at 23:59 Pacific,
+    // which is already the next day in UTC).
+    const name = `stage-history-${ws?.slug ?? "workspace"}-${businessDay(new Date(t.s))}_${businessDay(new Date(t.e))}.csv`;
     return new Response(toCsv(out.columns, out.rows), {
       headers: {
         "content-type": "text/csv; charset=utf-8",

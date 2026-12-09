@@ -10,19 +10,12 @@ import { cn } from "@/lib/utils";
 
 /** What the history covers, so a missing text isn't mistaken for none sent. */
 function SourceNote({ result }: { result: Extract<LeadTextHistoryResult, { ok: true }> }) {
-  const parts: string[] = [];
-  if (result.source === "agents" && result.checked !== undefined)
-    parts.push(
-      `Texts from ${result.checked} agent${result.checked === 1 ? "" : "s"} who connected RingCentral in Vivo.`,
-    );
-  if (result.unreadable > 0)
-    parts.push(
-      result.source === "agents"
-        ? `${result.unreadable} connection${result.unreadable === 1 ? "" : "s"} couldn't be read — those agents should reconnect RingCentral in Settings.`
-        : `RingCentral didn't allow reading ${result.unreadable} extension${result.unreadable === 1 ? "" : "s"}; their texts may be missing.`,
-    );
-  if (parts.length === 0) return null;
-  return <p className="text-xs text-muted-foreground">{parts.join(" ")}</p>;
+  return (
+    <p className="text-xs text-muted-foreground">
+      Your own RingCentral texts with this lead.
+      {result.unreadable > 0 ? " RingCentral didn't allow reading part of your history." : ""}
+    </p>
+  );
 }
 
 /**
@@ -145,7 +138,6 @@ export function LeadTexts({ leadId }: { leadId: string }) {
                       out ? "text-primary-foreground/70" : "text-muted-foreground",
                     )}
                   >
-                    {out && m.agent ? `${m.agent} · ` : ""}
                     {format(at, "h:mm a")}
                     {out && m.status && m.status !== "Delivered" && m.status !== "Sent"
                       ? ` · ${m.status}`

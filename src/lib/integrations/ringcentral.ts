@@ -682,12 +682,10 @@ async function fetchSmsWithNumber(
 }
 
 /**
- * A lead's text history across the whole team, oldest first, through the
- * account credential (an admin JWT). RingCentral keeps texts per extension,
- * so every given extension is read and merged — or, when none is given (the
- * extension → agent mapping hasn't been synced), every enabled user extension
- * on the account. `names` carries RingCentral's own name for each extension
- * read, for texts no mapped agent claims.
+ * Texts with one number in the given extensions, oldest first, through the
+ * account credential (an admin JWT). Callers pass only extensions the viewer
+ * may see. With none given, every enabled user extension on the account is
+ * read — for account-level tools only, never for an agent's view.
  */
 export async function smsHistoryForTeam(
   phoneNumber: string,
@@ -728,71 +726,13 @@ export async function smsHistoryForTeam(
   return { messages, unreadable, names };
 }
 
-/**
- * A usable access token for a teammate, or null — never disconnecting them.
- *
- * getValidAccessToken() clears an agent's connection when a refresh fails,
- * which is right for the agent's own action but not for a colleague merely
- * opening a lead: a passing failure here must not log someone else out.
- */
-async function teammateAccessToken(userId: string): Promise<string | null> {
-  const tokens = await getRingCentralTokens(userId);
-  if (!tokens) return null;
-  const skewMs = 60_000;
-  if (tokens.expiresAt && tokens.expiresAt.getTime() - skewMs > Date.now())
-    return tokens.accessToken;
-  if (tokens.refreshExpiresAt && tokens.refreshExpiresAt.getTime() <= Date.now()) return null;
-  try {
-    const res = await refreshTokens(tokens.refreshToken);
-    await updateRingCentralAccessToken(userId, {
-      accessToken: res.access_token,
-      refreshToken: res.refresh_token,
-      expiresInSec: res.expires_in,
-      refreshExpiresInSec: res.refresh_token_expires_in,
-    });
-    return res.access_token;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Texts with one number across the agents who connected RingCentral in the
- * platform, each read from that agent's own extension with the agent's own
- * connection — the way to see a team's history without an account-level
- * credential. `unreadable` counts agents whose connection couldn't be used.
- */
-export async function smsHistoryAcrossAgents(
-  agentIds: string[],
+/** The viewer's own texts with one number, through their own connection. */
+export async function smsHistoryForNumber(
+  userId: string,
   phoneNumber: string,
   dateFrom: Date,
-): Promise<{ messages: (RcSmsMessage & { userId: string })[]; unreadable: number }> {
-  const results: (RcSmsMessage & { userId: string })[][] = [];
-  let unreadable = 0;
-  let permissionDenied = 0;
-  const queue = [...new Set(agentIds)];
-  const worker = async () => {
-    for (let id = queue.shift(); id; id = queue.shift()) {
-      try {
-        const token = await teammateAccessToken(id);
-        if (!token) {
-          unreadable++;
-          continue;
-        }
-        const msgs = await fetchSmsWithNumber(token, "~", phoneNumber, dateFrom);
-        results.push(msgs.map((m) => ({ ...m, userId: id })));
-      } catch (err) {
-        unreadable++;
-        if (err instanceof RingCentralPermissionError) permissionDenied++;
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
-  if (results.length === 0 && permissionDenied > 0) throw new RingCentralPermissionError();
-  const byId = new Map<string, RcSmsMessage & { userId: string }>();
-  for (const m of results.flat()) byId.set(m.id, m);
-  return {
-    messages: [...byId.values()].sort((a, b) => a.at.localeCompare(b.at)),
-    unreadable,
-  };
+): Promise<RcSmsMessage[]> {
+  const { accessToken } = await getValidAccessToken(userId);
+  const messages = await fetchSmsWithNumber(accessToken, "~", phoneNumber, dateFrom);
+  return messages.sort((a, b) => a.at.localeCompare(b.at));
 }

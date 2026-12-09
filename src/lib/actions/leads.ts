@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { sendMailAs } from "@/lib/mail-accounts";
 import { MailError, MailNotConnectedError } from "@/lib/integrations/mail";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { auth } from "@/lib/auth";
 import { db, schema } from "@/lib/db";
 import { currentUser, isAgency, getWorkspaceRole } from "@/lib/permissions";
@@ -21,11 +21,10 @@ import {
   RingCentralNotConnectedError,
   RingCentralPermissionError,
   isAccountSyncConfigured,
-  smsHistoryAcrossAgents,
+  smsHistoryForNumber,
   smsHistoryForTeam,
 } from "@/lib/integrations/ringcentral";
 import { isValidRcaPath } from "@/lib/rca";
-import { isRingCentralConnected } from "@/lib/settings";
 import { CC_STATUS_LABEL, isCcStatus, type CcStatus } from "@/lib/cc";
 import {
   getLeadRowById,
@@ -1473,23 +1472,21 @@ export type LeadTextHistoryResult =
         /** The agent whose RingCentral extension holds the text, when known. */
         agent: string | null;
       }[];
-      /** team = account credential, every extension; agents = connected agents' own connections. */
-      source: "team" | "agents";
-      /** Extensions or agents RingCentral wouldn't let us read (the rest still show). */
+      /** Always the viewer's own messages — agents never see a teammate's. */
+      source: "own";
+      /** Extensions RingCentral wouldn't let us read. */
       unreadable: number;
-      /** How many agents' texts were read (agents source only). */
-      checked?: number;
     }
   | { ok: false; reason: "no_phone" | "not_connected" | "no_permission" | "error"; message?: string };
 
 /**
- * The lead's RingCentral text history (sent and received), straight from
- * RingCentral — up to a year back, across the team, so texts sent outside the
- * platform (the RingCentral app, a desk phone) show up too.
+ * The viewer's own RingCentral text history with the lead (sent and
+ * received), straight from RingCentral — up to a year back, so texts sent
+ * outside the platform (the RingCentral app, a desk phone) show up too.
  *
- * RingCentral keeps texts per extension. With the account credential every
- * agent extension is read; without it, each agent in the workspace who
- * connected RingCentral is read through their own connection.
+ * Agents only ever see their own messages: never a teammate's. With the
+ * account credential the viewer's mapped extension is read; otherwise the
+ * viewer's own RingCentral connection.
  */
 export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistoryResult> {
   const { lead, userId } = await requireLeadAccess(leadId);
@@ -1501,66 +1498,30 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
     return { ok: false, reason: "no_phone" };
   }
   const since = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000);
+  const toRow = (m: {
+    id: string;
+    direction: "inbound" | "outbound";
+    at: string;
+    text: string;
+    status: string | null;
+  }) => ({ id: m.id, direction: m.direction, at: m.at, text: m.text, status: m.status, agent: null });
   try {
     if (await isAccountSyncConfigured()) {
-      // Agents' extensions, as the call sync mapped them. Empty until that
-      // sync has run with --write; RingCentral's own list stands in then.
-      const extensions = await db()
-        .select({ extensionId: schema.rcExtensions.extensionId, name: schema.users.name })
+      const own = await db()
+        .select({ extensionId: schema.rcExtensions.extensionId })
         .from(schema.rcExtensions)
-        .innerJoin(schema.users, eq(schema.users.id, schema.rcExtensions.userId));
-      const agentByExtension = new Map(extensions.map((e) => [e.extensionId, e.name]));
-      const r = await smsHistoryForTeam(
-        e164,
-        since,
-        extensions.map((e) => e.extensionId),
-      );
-      return {
-        ok: true,
-        messages: r.messages.map((m) => ({
-          id: m.id,
-          direction: m.direction,
-          at: m.at,
-          text: m.text,
-          status: m.status,
-          agent: agentByExtension.get(m.extensionId) ?? r.names.get(m.extensionId) ?? null,
-        })),
-        source: "team",
-        unreadable: r.unreadable,
-      };
+        .where(eq(schema.rcExtensions.userId, userId));
+      if (own.length > 0) {
+        const r = await smsHistoryForTeam(
+          e164,
+          since,
+          own.map((e) => e.extensionId),
+        );
+        return { ok: true, messages: r.messages.map(toRow), source: "own", unreadable: r.unreadable };
+      }
     }
-
-    // The workspace's agents with a RingCentral connection, plus the viewer.
-    const agents = await db()
-      .select({ id: schema.users.id, name: schema.users.name })
-      .from(schema.users)
-      .innerJoin(schema.workspaceMembers, eq(schema.workspaceMembers.userId, schema.users.id))
-      .where(
-        and(
-          eq(schema.workspaceMembers.workspaceId, lead.workspaceId),
-          isNotNull(schema.users.rcRefreshTokenEnc),
-        ),
-      );
-    const nameById = new Map(agents.map((a) => [a.id, a.name]));
-    // The viewer too (an agency user may not be a member), when connected.
-    const ids = new Set(agents.map((a) => a.id));
-    if (await isRingCentralConnected(userId)) ids.add(userId);
-    if (ids.size === 0) return { ok: false, reason: "not_connected" };
-    const r = await smsHistoryAcrossAgents([...ids], e164, since);
-    return {
-      ok: true,
-      messages: r.messages.map((m) => ({
-        id: m.id,
-        direction: m.direction,
-        at: m.at,
-        text: m.text,
-        status: m.status,
-        agent: nameById.get(m.userId) ?? null,
-      })),
-      source: "agents",
-      unreadable: r.unreadable,
-      checked: ids.size - r.unreadable,
-    };
+    const r = await smsHistoryForNumber(userId, e164, since);
+    return { ok: true, messages: r.map(toRow), source: "own", unreadable: 0 };
   } catch (err) {
     if (err instanceof RingCentralNotConnectedError) return { ok: false, reason: "not_connected" };
     if (err instanceof RingCentralPermissionError) return { ok: false, reason: "no_permission" };

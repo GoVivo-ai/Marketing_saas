@@ -1490,7 +1490,8 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
   } catch {
     return { ok: false, reason: "no_phone" };
   }
-  // Agents' extensions, as the call sync mapped them.
+  // Agents' extensions, as the call sync mapped them. Empty until that sync
+  // has run with --write; RingCentral's own extension list stands in then.
   const extensions = await db()
     .select({ extensionId: schema.rcExtensions.extensionId, name: schema.users.name })
     .from(schema.rcExtensions)
@@ -1512,7 +1513,7 @@ export async function getLeadTextHistory(leadId: string): Promise<LeadTextHistor
         at: m.at,
         text: m.text,
         status: m.status,
-        agent: agentByExtension.get(m.extensionId) ?? null,
+        agent: agentByExtension.get(m.extensionId) ?? r.names.get(m.extensionId) ?? null,
       })),
       source: r.source,
       unreadable: r.unreadable,

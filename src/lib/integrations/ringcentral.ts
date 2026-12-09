@@ -686,22 +686,40 @@ async function fetchSmsWithNumber(
  *
  * RingCentral keeps texts per extension, so one agent's store never shows
  * what a teammate sent. With the account credential (an admin JWT) every
- * given extension is read and merged; without it, only the agent's own
+ * given extension is read and merged — or, when none is given (the
+ * extension → agent mapping hasn't been synced), every enabled user
+ * extension on the account. Without that credential only the agent's own
  * connected extension can be read. `source` says which, so the UI can be
- * honest about what it is showing.
+ * honest about what it is showing. `names` carries RingCentral's own name for
+ * each extension read, for texts no mapped agent claims.
  */
 export async function smsHistoryForNumber(
   userId: string,
   phoneNumber: string,
   dateFrom: Date,
   extensionIds: string[],
-): Promise<{ messages: RcSmsMessage[]; source: "team" | "agent"; unreadable: number }> {
-  if (extensionIds.length > 0 && (await isAccountSyncConfigured())) {
+): Promise<{
+  messages: RcSmsMessage[];
+  source: "team" | "agent";
+  unreadable: number;
+  names: Map<string, string>;
+}> {
+  const names = new Map<string, string>();
+  if (await isAccountSyncConfigured()) {
     const token = await jwtAccessToken();
+    let ids = extensionIds;
+    if (ids.length === 0) {
+      const all = await fetchAccountExtensions(token);
+      const users = all.filter(
+        (e) => (e.type ?? "User") === "User" && (e.status ?? "Enabled") === "Enabled",
+      );
+      for (const e of users) if (e.name) names.set(e.id, e.name);
+      ids = users.map((e) => e.id);
+    }
     const results: RcSmsMessage[][] = [];
     let unreadable = 0;
     let lastError: unknown = null;
-    const queue = [...new Set(extensionIds)];
+    const queue = [...new Set(ids)];
     const worker = async () => {
       for (let ext = queue.shift(); ext; ext = queue.shift()) {
         try {
@@ -718,7 +736,7 @@ export async function smsHistoryForNumber(
     const byId = new Map<string, RcSmsMessage>();
     for (const m of results.flat()) byId.set(m.id, m);
     const messages = [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
-    return { messages, source: "team", unreadable };
+    return { messages, source: "team", unreadable, names };
   }
   const { accessToken } = await getValidAccessToken(userId);
   const messages = await fetchSmsWithNumber(accessToken, "~", phoneNumber, dateFrom);
@@ -726,5 +744,6 @@ export async function smsHistoryForNumber(
     messages: messages.sort((a, b) => a.at.localeCompare(b.at)),
     source: "agent",
     unreadable: 0,
+    names,
   };
 }

@@ -23,10 +23,11 @@ export function SyncAlexYahButton({ disabled }: { disabled?: boolean }) {
         toast.error(res.message, { id: t });
         return;
       }
-      const { fetched, created, updated, unusable } = res.stats;
+      const { fetched, created, updated, unusable, spam } = res.stats;
       toast.success(
         `${fetched} application${fetched === 1 ? "" : "s"} · ${created} new · ${updated} updated` +
-          (unusable ? ` · ${unusable} without phone or email` : ""),
+          (unusable ? ` · ${unusable} without phone or email` : "") +
+          (spam ? ` · ${spam} spam skipped` : ""),
         { id: t },
       );
       router.refresh();

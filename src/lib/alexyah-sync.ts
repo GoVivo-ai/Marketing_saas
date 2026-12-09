@@ -30,6 +30,8 @@ export interface AlexYahSyncStats {
   updated: number;
   /** Applications with no phone and no email — nothing to contact. */
   unusable: number;
+  /** Bot submissions (links in the name or address fields) — never imported. */
+  spam: number;
   byStage: Record<string, number>;
 }
 
@@ -60,6 +62,20 @@ function normalizePhone(raw: string | null): string | null {
   if (digits.length < 10) return null;
   const ten = digits.slice(-10);
   return `+1${ten}`;
+}
+
+/**
+ * Their portal has no captcha, and since Dec 2026 bots fill it with links in
+ * the name fields ("Sofia_night visited you: https://share.google/…"). A real
+ * applicant never puts a URL in their name or address.
+ */
+const SPAM_PATTERN =
+  /(https?:\/\/|www\.|visited you|share\.google|t\.me\/|bit\.ly|\.(com|net|org|ru|xyz|top|site|online)\/)/i;
+
+export function isSpamApplication(a: AlexYahApplication): boolean {
+  return [a.firstName, a.lastName, a.city, a.state].some(
+    (v) => typeof v === "string" && SPAM_PATTERN.test(v),
+  );
 }
 
 function fullName(a: AlexYahApplication): string {
@@ -93,6 +109,7 @@ export async function syncAlexYahApplications(
     created: 0,
     updated: 0,
     unusable: 0,
+    spam: 0,
     byStage: {},
   };
 
@@ -130,6 +147,11 @@ export async function syncAlexYahApplications(
 
   for (const a of applications) {
     stats.byStage[a.stage] = (stats.byStage[a.stage] ?? 0) + 1;
+
+    if (isSpamApplication(a)) {
+      stats.spam++;
+      continue;
+    }
 
     const phone = normalizePhone(a.phone);
     const email = clean(a.email);

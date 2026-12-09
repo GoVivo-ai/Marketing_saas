@@ -13,14 +13,17 @@ import {
   Loader2,
   Send,
   Plus,
+  AlarmClock,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
   getLeadActivity,
   addLeadNote,
   logLeadOutreach,
+  scheduleLeadCallback,
   setLeadDisqual,
 } from "@/lib/actions/leads";
+import { callbackPresets } from "@/lib/callback-presets";
 import {
   DISQUAL_PREFILL,
   OUTCOME_CHIPS,
@@ -102,6 +105,11 @@ export function LeadActivity({ leadId }: { leadId: string }) {
   const [showLog, setShowLog] = useState(false);
   const [savingNote, startNote] = useTransition();
   const [logging, startLog] = useTransition();
+  /** "Schedule callback" panel — same presets as the Contact Queue. */
+  const [showCallback, setShowCallback] = useState(false);
+  const [callbackNote, setCallbackNote] = useState("");
+  const [customAt, setCustomAt] = useState("");
+  const [scheduling, startSchedule] = useTransition();
 
   const load = useCallback(async () => {
     const data = await getLeadActivity(leadId);
@@ -175,22 +183,112 @@ export function LeadActivity({ leadId }: { leadId: string }) {
       await load();
     });
 
+  // Sets the lead's callback time (the header bell rings for it, like one
+  // set from the Contact Queue) and logs it on the timeline.
+  const onSchedule = (at: Date) =>
+    startSchedule(async () => {
+      const r = await scheduleLeadCallback(leadId, {
+        at: at.toISOString(),
+        note: callbackNote.trim() || undefined,
+      });
+      if (!r.ok) {
+        toast.error(r.message);
+        return;
+      }
+      setCallbackNote("");
+      setCustomAt("");
+      setShowCallback(false);
+      toast.success(`Callback set for ${format(at, "EEE MMM d, h:mm a")}.`);
+      // Lets the callback bell (and any other listener) pick it up now.
+      window.dispatchEvent(
+        new CustomEvent("lead-activity:refresh", { detail: { leadId } }),
+      );
+    });
+
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
           Activity
         </h4>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="h-7 px-2 text-xs"
-          onClick={() => setShowLog((v) => !v)}
-        >
-          <Plus className="mr-1 h-3.5 w-3.5" />
-          Log outreach
-        </Button>
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            onClick={() => {
+              setShowCallback((v) => !v);
+              setShowLog(false);
+            }}
+          >
+            <AlarmClock className="mr-1 h-3.5 w-3.5" />
+            Schedule callback
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 px-2 text-xs"
+            onClick={() => {
+              setShowLog((v) => !v);
+              setShowCallback(false);
+            }}
+          >
+            <Plus className="mr-1 h-3.5 w-3.5" />
+            Log outreach
+          </Button>
+        </div>
       </div>
+
+      {/* Schedule a callback — the lead comes back in the queue at that time
+          and the header bell reminds the agent. */}
+      {showCallback && (
+        <div className="space-y-2 rounded-md border bg-muted/30 p-3">
+          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Call back when?
+          </p>
+          <Input
+            value={callbackNote}
+            onChange={(e) => setCallbackNote(e.target.value)}
+            placeholder="Optional note…"
+            maxLength={2000}
+            disabled={scheduling}
+            className="h-8 text-xs"
+          />
+          <div className="flex flex-wrap gap-2">
+            {callbackPresets().map((p) => (
+              <Button
+                key={p.label}
+                size="sm"
+                variant="outline"
+                disabled={scheduling}
+                className="h-8 font-normal"
+                onClick={() => onSchedule(p.at)}
+              >
+                {p.label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="datetime-local"
+              value={customAt}
+              onChange={(e) => setCustomAt(e.target.value)}
+              disabled={scheduling}
+              className="h-8 w-auto text-xs"
+              aria-label="Custom callback time"
+            />
+            <Button
+              size="sm"
+              disabled={scheduling || !customAt}
+              className="h-8"
+              onClick={() => onSchedule(new Date(customAt))}
+            >
+              {scheduling && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
+              Set callback
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Log a contact attempt — the spreadsheet's outreach columns. Same
           one-click outcome chips as the Contact Queue card. */}

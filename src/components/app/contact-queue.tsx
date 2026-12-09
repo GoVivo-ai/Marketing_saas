@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
-import { addDays, addHours, format, formatDistanceToNow, setHours, setMinutes, startOfTomorrow } from "date-fns";
+import { addDays, format, formatDistanceToNow, setHours, setMinutes } from "date-fns";
 import {
   PhoneCall,
   MessageSquare,
@@ -43,6 +43,7 @@ import {
 import { RCA_LEVEL1, rcaLevel2, rcaLevel3, isValidRcaPath } from "@/lib/rca";
 import type { CcStatus } from "@/lib/cc";
 import { callbackUrgency, URGENCY_BG } from "@/lib/callback-urgency";
+import { callbackPresets } from "@/lib/callback-presets";
 import { DISQUAL_PREFILL, OUTCOME_CHIPS } from "@/lib/outreach";
 import type { OutreachChannel, OutreachOutcome } from "@/lib/outreach";
 import type { ContactQueueData, LeadRow, QueueItem } from "@/lib/data";
@@ -151,22 +152,6 @@ function laterPresets(): { label: string; at: Date }[] {
     { label: "In 1 month", at: at(30) },
     { label: "In 2 months", at: at(60) },
     { label: "In 3 months", at: at(90) },
-  ];
-}
-
-/** One-click callback times; "Custom" opens a date-time field. */
-function callbackPresets(): { label: string; at: Date }[] {
-  const now = new Date();
-  const tomorrow = startOfTomorrow();
-  const later = setMinutes(setHours(now, 15), 0); // this afternoon, 3 PM
-  return [
-    { label: "In 1 hour", at: addHours(now, 1) },
-    { label: "In 3 hours", at: addHours(now, 3) },
-    ...(later.getTime() > now.getTime() + 30 * 60_000
-      ? [{ label: "Today 3 PM", at: later }]
-      : []),
-    { label: "Tomorrow 9 AM", at: setMinutes(setHours(tomorrow, 9), 0) },
-    { label: "Tomorrow 2 PM", at: setMinutes(setHours(tomorrow, 14), 0) },
   ];
 }
 

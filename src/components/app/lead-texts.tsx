@@ -7,13 +7,22 @@ import { getLeadTextHistory, type LeadTextHistoryResult } from "@/lib/actions/le
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** Why the team's extensions weren't read — so an admin knows what to fix. */
-function fallbackNote(reason: "no_jwt" | "no_client" | undefined): string {
-  if (reason === "no_jwt")
-    return "The company RingCentral credential (RINGCENTRAL_JWT) isn't set on this deployment.";
-  if (reason === "no_client")
-    return "The RingCentral app client ID isn't set for the active environment.";
-  return "";
+
+/** What the history covers, so a missing text isn't mistaken for none sent. */
+function SourceNote({ result }: { result: Extract<LeadTextHistoryResult, { ok: true }> }) {
+  const parts: string[] = [];
+  if (result.source === "agents" && result.checked !== undefined)
+    parts.push(
+      `Texts from ${result.checked} agent${result.checked === 1 ? "" : "s"} who connected RingCentral in Vivo.`,
+    );
+  if (result.unreadable > 0)
+    parts.push(
+      result.source === "agents"
+        ? `${result.unreadable} connection${result.unreadable === 1 ? "" : "s"} couldn't be read — those agents should reconnect RingCentral in Settings.`
+        : `RingCentral didn't allow reading ${result.unreadable} extension${result.unreadable === 1 ? "" : "s"}; their texts may be missing.`,
+    );
+  if (parts.length === 0) return null;
+  return <p className="text-xs text-muted-foreground">{parts.join(" ")}</p>;
 }
 
 /**
@@ -98,11 +107,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
           <p className="text-sm text-muted-foreground">
             No texts with this number in the last 12 months.
           </p>
-          {result.source === "agent" && (
-            <p className="text-xs text-muted-foreground">
-              Only your own RingCentral extension was checked. {fallbackNote(result.fallbackReason)}
-            </p>
-          )}
+          <SourceNote result={result} />
         </div>
       </div>
     );
@@ -152,17 +157,7 @@ export function LeadTexts({ leadId }: { leadId: string }) {
           );
         })}
       </ul>
-      {result.source === "agent" && (
-        <p className="text-xs text-muted-foreground">
-          Showing texts from your own RingCentral extension only. {fallbackNote(result.fallbackReason)}
-        </p>
-      )}
-      {result.unreadable > 0 && (
-        <p className="text-xs text-muted-foreground">
-          RingCentral didn&apos;t allow reading {result.unreadable} agent extension
-          {result.unreadable === 1 ? "" : "s"}; their texts may be missing.
-        </p>
-      )}
+      <SourceNote result={result} />
     </div>
   );
 }

@@ -682,72 +682,117 @@ async function fetchSmsWithNumber(
 }
 
 /**
- * A lead's text history with RingCentral, oldest first.
- *
- * RingCentral keeps texts per extension, so one agent's store never shows
- * what a teammate sent. With the account credential (an admin JWT) every
- * given extension is read and merged — or, when none is given (the
- * extension → agent mapping hasn't been synced), every enabled user
- * extension on the account. Without that credential only the agent's own
- * connected extension can be read. `source` says which, so the UI can be
- * honest about what it is showing. `names` carries RingCentral's own name for
- * each extension read, for texts no mapped agent claims.
+ * A lead's text history across the whole team, oldest first, through the
+ * account credential (an admin JWT). RingCentral keeps texts per extension,
+ * so every given extension is read and merged — or, when none is given (the
+ * extension → agent mapping hasn't been synced), every enabled user extension
+ * on the account. `names` carries RingCentral's own name for each extension
+ * read, for texts no mapped agent claims.
  */
-export async function smsHistoryForNumber(
-  userId: string,
+export async function smsHistoryForTeam(
   phoneNumber: string,
   dateFrom: Date,
   extensionIds: string[],
-): Promise<{
-  messages: RcSmsMessage[];
-  source: "team" | "agent";
-  unreadable: number;
-  names: Map<string, string>;
-  /** Why the team's extensions weren't read, when only the agent's was. */
-  fallbackReason?: "no_jwt" | "no_client";
-}> {
+): Promise<{ messages: RcSmsMessage[]; unreadable: number; names: Map<string, string> }> {
   const names = new Map<string, string>();
-  if (await isAccountSyncConfigured()) {
-    const token = await jwtAccessToken();
-    let ids = extensionIds;
-    if (ids.length === 0) {
-      const all = await fetchAccountExtensions(token);
-      const users = all.filter(
-        (e) => (e.type ?? "User") === "User" && (e.status ?? "Enabled") === "Enabled",
-      );
-      for (const e of users) if (e.name) names.set(e.id, e.name);
-      ids = users.map((e) => e.id);
-    }
-    const results: RcSmsMessage[][] = [];
-    let unreadable = 0;
-    let lastError: unknown = null;
-    const queue = [...new Set(ids)];
-    const worker = async () => {
-      for (let ext = queue.shift(); ext; ext = queue.shift()) {
-        try {
-          results.push(await fetchSmsWithNumber(token, ext, phoneNumber, dateFrom));
-        } catch (err) {
-          unreadable++;
-          lastError = err;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
-    // Every extension refused: report why rather than an empty history.
-    if (results.length === 0 && lastError) throw lastError;
-    const byId = new Map<string, RcSmsMessage>();
-    for (const m of results.flat()) byId.set(m.id, m);
-    const messages = [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
-    return { messages, source: "team", unreadable, names };
+  const token = await jwtAccessToken();
+  let ids = extensionIds;
+  if (ids.length === 0) {
+    const all = await fetchAccountExtensions(token);
+    const users = all.filter(
+      (e) => (e.type ?? "User") === "User" && (e.status ?? "Enabled") === "Enabled",
+    );
+    for (const e of users) if (e.name) names.set(e.id, e.name);
+    ids = users.map((e) => e.id);
   }
-  const fallbackReason = process.env.RINGCENTRAL_JWT?.trim() ? "no_client" : "no_jwt";
-  const { accessToken } = await getValidAccessToken(userId);
-  const messages = await fetchSmsWithNumber(accessToken, "~", phoneNumber, dateFrom);
+  const results: RcSmsMessage[][] = [];
+  let unreadable = 0;
+  let lastError: unknown = null;
+  const queue = [...new Set(ids)];
+  const worker = async () => {
+    for (let ext = queue.shift(); ext; ext = queue.shift()) {
+      try {
+        results.push(await fetchSmsWithNumber(token, ext, phoneNumber, dateFrom));
+      } catch (err) {
+        unreadable++;
+        lastError = err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+  // Every extension refused: report why rather than an empty history.
+  if (results.length === 0 && lastError) throw lastError;
+  const byId = new Map<string, RcSmsMessage>();
+  for (const m of results.flat()) byId.set(m.id, m);
+  const messages = [...byId.values()].sort((a, b) => a.at.localeCompare(b.at));
+  return { messages, unreadable, names };
+}
+
+/**
+ * A usable access token for a teammate, or null — never disconnecting them.
+ *
+ * getValidAccessToken() clears an agent's connection when a refresh fails,
+ * which is right for the agent's own action but not for a colleague merely
+ * opening a lead: a passing failure here must not log someone else out.
+ */
+async function teammateAccessToken(userId: string): Promise<string | null> {
+  const tokens = await getRingCentralTokens(userId);
+  if (!tokens) return null;
+  const skewMs = 60_000;
+  if (tokens.expiresAt && tokens.expiresAt.getTime() - skewMs > Date.now())
+    return tokens.accessToken;
+  if (tokens.refreshExpiresAt && tokens.refreshExpiresAt.getTime() <= Date.now()) return null;
+  try {
+    const res = await refreshTokens(tokens.refreshToken);
+    await updateRingCentralAccessToken(userId, {
+      accessToken: res.access_token,
+      refreshToken: res.refresh_token,
+      expiresInSec: res.expires_in,
+      refreshExpiresInSec: res.refresh_token_expires_in,
+    });
+    return res.access_token;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Texts with one number across the agents who connected RingCentral in the
+ * platform, each read from that agent's own extension with the agent's own
+ * connection — the way to see a team's history without an account-level
+ * credential. `unreadable` counts agents whose connection couldn't be used.
+ */
+export async function smsHistoryAcrossAgents(
+  agentIds: string[],
+  phoneNumber: string,
+  dateFrom: Date,
+): Promise<{ messages: (RcSmsMessage & { userId: string })[]; unreadable: number }> {
+  const results: (RcSmsMessage & { userId: string })[][] = [];
+  let unreadable = 0;
+  let permissionDenied = 0;
+  const queue = [...new Set(agentIds)];
+  const worker = async () => {
+    for (let id = queue.shift(); id; id = queue.shift()) {
+      try {
+        const token = await teammateAccessToken(id);
+        if (!token) {
+          unreadable++;
+          continue;
+        }
+        const msgs = await fetchSmsWithNumber(token, "~", phoneNumber, dateFrom);
+        results.push(msgs.map((m) => ({ ...m, userId: id })));
+      } catch (err) {
+        unreadable++;
+        if (err instanceof RingCentralPermissionError) permissionDenied++;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, worker));
+  if (results.length === 0 && permissionDenied > 0) throw new RingCentralPermissionError();
+  const byId = new Map<string, RcSmsMessage & { userId: string }>();
+  for (const m of results.flat()) byId.set(m.id, m);
   return {
-    messages: messages.sort((a, b) => a.at.localeCompare(b.at)),
-    source: "agent",
-    unreadable: 0,
-    names,
-    fallbackReason,
+    messages: [...byId.values()].sort((a, b) => a.at.localeCompare(b.at)),
+    unreadable,
   };
 }

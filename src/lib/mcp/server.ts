@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { parseISO, subDays, isValid } from "date-fns";
 import { businessDay, endOfBusinessDay, startOfBusinessDay } from "@/lib/business-time";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -450,6 +450,198 @@ export function createMcpServer(principal: ApiKeyPrincipal) {
       const range = resolveRange(a);
       const r = await getAgentPerformance(w.id, range);
       return json({ workspace: w.slug, range, totals: r.totals, agents: r.rows.map(compactAgent) });
+    }),
+  );
+
+  server.registerTool(
+    "export_stage_history",
+    {
+      title: "Export stage history",
+      description:
+        "Compact export for analysis: ONE row per lead with its full pipeline stage history in a single string " +
+        "(\"Stage@2026-12-01T18:04Z > Next stage@...\", times in UTC). Rows are arrays matching `columns` to save tokens. " +
+        "Base columns: lead_id, name, created_at, current_stage, stage_history. Add more with `fields`. " +
+        "`calls` adds RingCentral calls matched to the lead (count, connected count, talk seconds, last call). " +
+        "Page with `page` until `has_more` is false.",
+      inputSchema: {
+        workspace: wsArg,
+        ...rangeArgs,
+        date_by: z
+          .enum(["created", "changed"])
+          .optional()
+          .describe(
+            "What from/to/days filter on: when the lead was created (default) or leads that changed stage in the window.",
+          ),
+        fields: z
+          .array(z.enum(["phone", "email", "campaign", "source", "agent", "rca", "calls"]))
+          .optional()
+          .describe(
+            "Extra columns. `agent` adds who made each stage change inside stage_history (\"Stage@time~Agent\"). `rca` = disqualification reason.",
+          ),
+        page: z.number().int().min(1).optional(),
+        page_size: z.number().int().min(1).max(1000).optional().describe("Default 200."),
+      },
+      annotations: READ_ONLY,
+    },
+    guard(async (a) => {
+      const w = pickWorkspace(await workspaces(), a.workspace);
+      const range = resolveRange(a);
+      const fields = new Set(a.fields ?? []);
+      const pageSize = a.page_size ?? 200;
+      const page = a.page ?? 1;
+      const L = schema.leads;
+
+      // Which leads: created in the window, or with a stage change in it.
+      const inWindow =
+        a.date_by === "changed"
+          ? sql`exists (select 1 from ${schema.leadEvents} e
+              where e.lead_id = ${L.id} and e.type = 'status_change'
+              and e.created_at >= ${range.start} and e.created_at <= ${range.end})`
+          : and(gte(L.createdAt, range.start), lte(L.createdAt, range.end));
+      const leads = await db()
+        .select({
+          id: L.id,
+          name: L.name,
+          phone: L.phone,
+          email: L.email,
+          source: L.source,
+          createdAt: L.createdAt,
+          stageId: L.stageId,
+          campaign: schema.campaigns.name,
+          rca: sql<string | null>`concat_ws(' > ', ${L.disqualL1}, ${L.disqualL2}, ${L.disqualL3})`,
+        })
+        .from(L)
+        .leftJoin(schema.campaigns, eq(L.campaignId, schema.campaigns.id))
+        .where(and(eq(L.workspaceId, w.id), inWindow))
+        .orderBy(asc(L.createdAt), asc(L.id))
+        .limit(pageSize + 1)
+        .offset((page - 1) * pageSize);
+      const hasMore = leads.length > pageSize;
+      const rowsIn = leads.slice(0, pageSize);
+      const ids = rowsIn.map((l) => l.id);
+
+      const stages = await db()
+        .select({ id: schema.stages.id, name: schema.stages.name })
+        .from(schema.stages)
+        .where(eq(schema.stages.workspaceId, w.id));
+      const stageName = new Map(stages.map((x) => [x.id, x.name]));
+      const nameOf = (id: unknown) =>
+        (typeof id === "string" && stageName.get(id)) || "?";
+
+      const events = ids.length
+        ? await db()
+            .select({
+              leadId: schema.leadEvents.leadId,
+              payload: schema.leadEvents.payload,
+              at: schema.leadEvents.createdAt,
+              by: schema.users.name,
+            })
+            .from(schema.leadEvents)
+            .leftJoin(schema.users, eq(schema.users.id, schema.leadEvents.userId))
+            .where(
+              and(
+                inArray(schema.leadEvents.leadId, ids),
+                eq(schema.leadEvents.type, "status_change"),
+              ),
+            )
+            .orderBy(asc(schema.leadEvents.createdAt))
+        : [];
+      const byLead = new Map<string, typeof events>();
+      for (const e of events) {
+        const list = byLead.get(e.leadId) ?? [];
+        list.push(e);
+        byLead.set(e.leadId, list);
+      }
+
+      const calls = new Map<
+        string,
+        { n: number; connected: number; talk: number; last: Date | null }
+      >();
+      if (fields.has("calls") && ids.length) {
+        const rows = await db()
+          .select({
+            leadId: schema.callLogs.leadId,
+            n: sql<number>`count(*)::int`,
+            connected: sql<number>`count(*) filter (where ${schema.callLogs.durationSec} > 0)::int`,
+            talk: sql<number>`coalesce(sum(${schema.callLogs.durationSec}), 0)::int`,
+            last: sql<Date | null>`max(${schema.callLogs.startTime})`,
+          })
+          .from(schema.callLogs)
+          .where(inArray(schema.callLogs.leadId, ids))
+          .groupBy(schema.callLogs.leadId);
+        for (const r of rows) {
+          if (r.leadId)
+            calls.set(r.leadId, {
+              n: r.n,
+              connected: r.connected,
+              talk: r.talk,
+              last: r.last ? new Date(r.last) : null,
+            });
+        }
+      }
+
+      // "2026-12-01T18:04Z" — minute precision is enough and saves tokens.
+      const t = (d: Date | string | null) =>
+        d ? new Date(d).toISOString().slice(0, 16) + "Z" : null;
+      const withAgent = fields.has("agent");
+
+      const columns = ["lead_id", "name", "created_at", "current_stage", "stage_history"];
+      if (fields.has("phone")) columns.push("phone");
+      if (fields.has("email")) columns.push("email");
+      if (fields.has("campaign")) columns.push("campaign");
+      if (fields.has("source")) columns.push("source");
+      if (fields.has("rca")) columns.push("rca");
+      if (fields.has("calls"))
+        columns.push("rc_calls", "rc_connected", "rc_talk_sec", "rc_last_call");
+
+      const rows = rowsIn.map((l) => {
+        const evs = byLead.get(l.id) ?? [];
+        const p0 = (evs[0]?.payload ?? {}) as Record<string, unknown>;
+        // The stage it was created in: where the first move started from.
+        const first = evs.length ? nameOf(p0.fromStageId) : nameOf(l.stageId);
+        const steps = [`${first}@${t(l.createdAt)}`];
+        for (const e of evs) {
+          const p = (e.payload ?? {}) as Record<string, unknown>;
+          steps.push(
+            `${nameOf(p.toStageId)}@${t(e.at)}${withAgent && e.by ? `~${e.by}` : ""}`,
+          );
+        }
+        const row: (string | number | null)[] = [
+          l.id,
+          l.name,
+          t(l.createdAt),
+          l.stageId ? nameOf(l.stageId) : null,
+          steps.join(" > "),
+        ];
+        if (fields.has("phone")) row.push(l.phone);
+        if (fields.has("email")) row.push(l.email);
+        if (fields.has("campaign")) row.push(l.campaign);
+        if (fields.has("source")) row.push(l.source);
+        if (fields.has("rca")) row.push(l.rca || null);
+        if (fields.has("calls")) {
+          const c = calls.get(l.id);
+          row.push(c?.n ?? 0, c?.connected ?? 0, c?.talk ?? 0, t(c?.last ?? null));
+        }
+        return row;
+      });
+
+      // No indentation: this tool exists to keep exports small.
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: JSON.stringify({
+              workspace: w.slug,
+              range: { start: t(range.start), end: t(range.end), by: a.date_by ?? "created" },
+              page,
+              page_size: pageSize,
+              has_more: hasMore,
+              columns,
+              rows,
+            }),
+          },
+        ],
+      };
     }),
   );
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { parseISO, subDays, isValid } from "date-fns";
 import { businessDay, endOfBusinessDay, startOfBusinessDay } from "@/lib/business-time";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -19,6 +19,11 @@ import {
 } from "@/lib/data";
 import { getWorkspaceRole, isPlatformAdmin, type Role } from "@/lib/permissions";
 import type { ApiKeyPrincipal } from "@/lib/api-keys";
+import {
+  buildStageHistory,
+  signExportToken,
+  StageHistoryError,
+} from "@/lib/stage-history-export";
 
 /**
  * Read-only MCP server. Every tool queries the platform AS the API key's
@@ -78,7 +83,7 @@ async function accessibleWorkspaces(p: ApiKeyPrincipal): Promise<McpWorkspace[]>
  * returns leads with phone and email, so only admins get a workspace here.
  * Keys minted before this rule simply stop seeing non-admin workspaces.
  */
-async function hasFullAccess(p: { userId: string; role: Role }, workspaceId: string) {
+export async function hasFullAccess(p: { userId: string; role: Role }, workspaceId: string) {
   if (p.role === "agency_member") return false;
   if (isPlatformAdmin(p.role)) return true;
   return (await getWorkspaceRole(p.userId, workspaceId)) === "admin";
@@ -168,7 +173,11 @@ const compactAgent = (row: AgentPerformanceRow): Omit<AgentPerformanceRow, "byDa
   return copy as Omit<AgentPerformanceRow, "byDay">;
 };
 
-export function createMcpServer(principal: ApiKeyPrincipal) {
+export function createMcpServer(
+  principal: ApiKeyPrincipal,
+  /** Public origin of this deployment — for download links the tools return. */
+  origin: string,
+) {
   const server = new McpServer(
     { name: "vivo-marketing", version: "1.0.0" },
     {
@@ -456,192 +465,94 @@ export function createMcpServer(principal: ApiKeyPrincipal) {
   server.registerTool(
     "export_stage_history",
     {
-      title: "Export stage history",
+      title: "Export stage history (funnel timing)",
       description:
-        "Compact export for analysis: ONE row per lead with its full pipeline stage history in a single string " +
-        "(\"Stage@2026-12-01T18:04Z > Next stage@...\", times in UTC). Rows are arrays matching `columns` to save tokens. " +
-        "Base columns: lead_id, name, created_at, current_stage, stage_history. Add more with `fields`. " +
-        "`calls` adds RingCentral calls matched to the lead (count, connected count, talk seconds, last call). " +
-        "Page with `page` until `has_more` is false.",
+        "Bulk, compact funnel export: ONE row per lead created in the window, no free text. Columns: " +
+        "lead_id, source, created_at, target_city, target_state, first_call_at, first_call_source " +
+        "(ringcentral = RingCentral call log; logged_call = call logged by the agent; auto_status = the automatic move to Attempted to Contact), " +
+        "attempted_at, contacted_at, interested_at, cc_at, hired_at, lost_at (FIRST stage change into that stage; empty if never entered), " +
+        "current_stage, lost_reason_l1, lost_reason_l3, calls_24h, manual_sms_24h (SMS the agent logged by hand), " +
+        "platform_sms_24h (SMS the agent sent from the platform), total_calls, total_manual_sms, total_platform_sms, assigned_to. " +
+        "Score-rule automated texts never count. Calls use the RingCentral log when the lead has one, else agent-logged calls. " +
+        "Dates are ISO UTC. By default returns a CSV download link (valid 1 hour) plus the row count — the cheapest way to get " +
+        "hundreds of leads. Use format \"rows\" for inline rows (arrays matching `columns`, paged). " +
+        "Leads imported before 2026-03-14 usually have no stage changes, so their milestone columns are empty.",
       inputSchema: {
-        workspace: wsArg,
-        ...rangeArgs,
-        date_by: z
-          .enum(["created", "changed"])
+        workspace: z.string().describe("Workspace slug (see list_workspaces)."),
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD").describe("Lead created on/after (YYYY-MM-DD, Pacific day)."),
+        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD").describe("Lead created on/before (YYYY-MM-DD, Pacific day)."),
+        reached_stage: z
+          .string()
           .optional()
-          .describe(
-            "What from/to/days filter on: when the lead was created (default) or leads that changed stage in the window.",
-          ),
-        fields: z
-          .array(z.enum(["phone", "email", "campaign", "source", "agent", "rca", "calls"]))
+          .describe("Only leads that ever entered this stage: a stage name, or attempted|contacted|interested|cc|hired|lost."),
+        format: z
+          .enum(["csv_url", "rows"])
           .optional()
-          .describe(
-            "Extra columns. `agent` adds who made each stage change inside stage_history (\"Stage@time~Agent\"). `rca` = disqualification reason.",
-          ),
-        page: z.number().int().min(1).optional(),
-        page_size: z.number().int().min(1).max(1000).optional().describe("Default 200."),
+          .describe("csv_url (default): a download link. rows: the rows inline, paged."),
+        page: z.number().int().min(1).optional().describe("rows format only."),
+        page_size: z.number().int().min(1).max(1000).optional().describe("rows format only. Default 500."),
       },
       annotations: READ_ONLY,
     },
     guard(async (a) => {
       const w = pickWorkspace(await workspaces(), a.workspace);
-      const range = resolveRange(a);
-      const fields = new Set(a.fields ?? []);
-      const pageSize = a.page_size ?? 200;
-      const page = a.page ?? 1;
-      const L = schema.leads;
-
-      // Which leads: created in the window, or with a stage change in it.
-      const inWindow =
-        a.date_by === "changed"
-          ? sql`exists (select 1 from ${schema.leadEvents} e
-              where e.lead_id = ${L.id} and e.type = 'status_change'
-              and e.created_at >= ${range.start} and e.created_at <= ${range.end})`
-          : and(gte(L.createdAt, range.start), lte(L.createdAt, range.end));
-      const leads = await db()
-        .select({
-          id: L.id,
-          name: L.name,
-          phone: L.phone,
-          email: L.email,
-          source: L.source,
-          createdAt: L.createdAt,
-          stageId: L.stageId,
-          campaign: schema.campaigns.name,
-          rca: sql<string | null>`concat_ws(' > ', ${L.disqualL1}, ${L.disqualL2}, ${L.disqualL3})`,
-        })
-        .from(L)
-        .leftJoin(schema.campaigns, eq(L.campaignId, schema.campaigns.id))
-        .where(and(eq(L.workspaceId, w.id), inWindow))
-        .orderBy(asc(L.createdAt), asc(L.id))
-        .limit(pageSize + 1)
-        .offset((page - 1) * pageSize);
-      const hasMore = leads.length > pageSize;
-      const rowsIn = leads.slice(0, pageSize);
-      const ids = rowsIn.map((l) => l.id);
-
-      const stages = await db()
-        .select({ id: schema.stages.id, name: schema.stages.name })
-        .from(schema.stages)
-        .where(eq(schema.stages.workspaceId, w.id));
-      const stageName = new Map(stages.map((x) => [x.id, x.name]));
-      const nameOf = (id: unknown) =>
-        (typeof id === "string" && stageName.get(id)) || "?";
-
-      const events = ids.length
-        ? await db()
-            .select({
-              leadId: schema.leadEvents.leadId,
-              payload: schema.leadEvents.payload,
-              at: schema.leadEvents.createdAt,
-              by: schema.users.name,
-            })
-            .from(schema.leadEvents)
-            .leftJoin(schema.users, eq(schema.users.id, schema.leadEvents.userId))
-            .where(
-              and(
-                inArray(schema.leadEvents.leadId, ids),
-                eq(schema.leadEvents.type, "status_change"),
-              ),
-            )
-            .orderBy(asc(schema.leadEvents.createdAt))
-        : [];
-      const byLead = new Map<string, typeof events>();
-      for (const e of events) {
-        const list = byLead.get(e.leadId) ?? [];
-        list.push(e);
-        byLead.set(e.leadId, list);
+      requireFull(w);
+      const start = startOfBusinessDay(a.from);
+      const end = endOfBusinessDay(a.to);
+      if (start > end) throw new ToolError("`from` is after `to`.");
+      let out;
+      try {
+        out = await buildStageHistory(w.id, { start, end, reachedStage: a.reached_stage ?? null });
+      } catch (e) {
+        if (e instanceof StageHistoryError) throw new ToolError(e.message);
+        throw e;
       }
-
-      const calls = new Map<
-        string,
-        { n: number; connected: number; talk: number; last: Date | null }
-      >();
-      if (fields.has("calls") && ids.length) {
-        const rows = await db()
-          .select({
-            leadId: schema.callLogs.leadId,
-            n: sql<number>`count(*)::int`,
-            connected: sql<number>`count(*) filter (where ${schema.callLogs.durationSec} > 0)::int`,
-            talk: sql<number>`coalesce(sum(${schema.callLogs.durationSec}), 0)::int`,
-            last: sql<Date | null>`max(${schema.callLogs.startTime})`,
-          })
-          .from(schema.callLogs)
-          .where(inArray(schema.callLogs.leadId, ids))
-          .groupBy(schema.callLogs.leadId);
-        for (const r of rows) {
-          if (r.leadId)
-            calls.set(r.leadId, {
-              n: r.n,
-              connected: r.connected,
-              talk: r.talk,
-              last: r.last ? new Date(r.last) : null,
-            });
-        }
-      }
-
-      // "2026-12-01T18:04Z" — minute precision is enough and saves tokens.
-      const t = (d: Date | string | null) =>
-        d ? new Date(d).toISOString().slice(0, 16) + "Z" : null;
-      const withAgent = fields.has("agent");
-
-      const columns = ["lead_id", "name", "created_at", "current_stage", "stage_history"];
-      if (fields.has("phone")) columns.push("phone");
-      if (fields.has("email")) columns.push("email");
-      if (fields.has("campaign")) columns.push("campaign");
-      if (fields.has("source")) columns.push("source");
-      if (fields.has("rca")) columns.push("rca");
-      if (fields.has("calls"))
-        columns.push("rc_calls", "rc_connected", "rc_talk_sec", "rc_last_call");
-
-      const rows = rowsIn.map((l) => {
-        const evs = byLead.get(l.id) ?? [];
-        const p0 = (evs[0]?.payload ?? {}) as Record<string, unknown>;
-        // The stage it was created in: where the first move started from.
-        const first = evs.length ? nameOf(p0.fromStageId) : nameOf(l.stageId);
-        const steps = [`${first}@${t(l.createdAt)}`];
-        for (const e of evs) {
-          const p = (e.payload ?? {}) as Record<string, unknown>;
-          steps.push(
-            `${nameOf(p.toStageId)}@${t(e.at)}${withAgent && e.by ? `~${e.by}` : ""}`,
-          );
-        }
-        const row: (string | number | null)[] = [
-          l.id,
-          l.name,
-          t(l.createdAt),
-          l.stageId ? nameOf(l.stageId) : null,
-          steps.join(" > "),
-        ];
-        if (fields.has("phone")) row.push(l.phone);
-        if (fields.has("email")) row.push(l.email);
-        if (fields.has("campaign")) row.push(l.campaign);
-        if (fields.has("source")) row.push(l.source);
-        if (fields.has("rca")) row.push(l.rca || null);
-        if (fields.has("calls")) {
-          const c = calls.get(l.id);
-          row.push(c?.n ?? 0, c?.connected ?? 0, c?.talk ?? 0, t(c?.last ?? null));
-        }
-        return row;
-      });
-
-      // No indentation: this tool exists to keep exports small.
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: JSON.stringify({
-              workspace: w.slug,
-              range: { start: t(range.start), end: t(range.end), by: a.date_by ?? "created" },
-              page,
-              page_size: pageSize,
-              has_more: hasMore,
-              columns,
-              rows,
-            }),
+      const range = { from: a.from, to: a.to, reached_stage: a.reached_stage ?? null };
+      const milestones = Object.fromEntries(
+        (["attempted_at", "contacted_at", "interested_at", "cc_at", "hired_at", "lost_at"] as const).map(
+          (col) => {
+            const i = out.columns.indexOf(col);
+            return [col, out.rows.filter((r) => r[i] != null).length];
           },
-        ],
-      };
+        ),
+      );
+      const compact = (data: unknown) => ({
+        content: [{ type: "text" as const, text: JSON.stringify(data) }],
+      });
+      if (a.format === "rows") {
+        const size = a.page_size ?? 500;
+        const page = a.page ?? 1;
+        const slice = out.rows.slice((page - 1) * size, page * size);
+        return compact({
+          workspace: w.slug,
+          range,
+          total_leads: out.rows.length,
+          leads_with: milestones,
+          page,
+          has_more: page * size < out.rows.length,
+          columns: out.columns,
+          rows: slice,
+        });
+      }
+      const expires = Date.now() + 60 * 60 * 1000;
+      const token = signExportToken({
+        w: w.id,
+        u: principal.userId,
+        s: start.toISOString(),
+        e: end.toISOString(),
+        ...(a.reached_stage ? { r: a.reached_stage } : {}),
+        x: expires,
+      });
+      return compact({
+        workspace: w.slug,
+        range,
+        total_leads: out.rows.length,
+        leads_with: milestones,
+        stage_map: out.stageMap,
+        columns: out.columns,
+        csv_url: `${origin}/api/exports/stage-history?t=${token}`,
+        expires_at: new Date(expires).toISOString(),
+      });
     }),
   );
 

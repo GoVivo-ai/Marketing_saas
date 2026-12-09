@@ -56,7 +56,7 @@ export async function POST(request: Request) {
     sessionIdGenerator: undefined, // stateless
     enableJsonResponse: true,
   });
-  const server = createMcpServer(principal);
+  const server = createMcpServer(principal, baseUrl(request));
   await server.connect(transport);
   try {
     const res = await transport.handleRequest(request, {

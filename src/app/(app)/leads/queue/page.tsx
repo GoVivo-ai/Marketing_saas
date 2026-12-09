@@ -159,7 +159,11 @@ export default async function ContactQueuePage({
         getQueueGeoOptions(active.id),
         getWorkspaceCriteria(active.id),
         canManageWorkspace(active.id),
-        countWorkedLeads(active.id, today),
+        // A tile count must never take the working queue down with it.
+        countWorkedLeads(active.id, today).catch((err) => {
+          console.error("countWorkedLeads failed", err);
+          return 0;
+        }),
       ])
     : [
         {

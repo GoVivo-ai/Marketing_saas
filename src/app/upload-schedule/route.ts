@@ -13,8 +13,9 @@ const ALEXYAH_WS = "3013ca8e-e48e-40d8-b707-8a1987bccc63";
  * when BOT_UPLOAD_URL is set, forwards the identical upload to the bot so
  * its Google Sheet and SMS reminders keep working untouched.
  *
- * Switching the PC over is just: UPLOAD_URL=https://<platform-domain>
- * (password stays the same — set DISPATCH_UPLOAD_PASSWORD to match).
+ * The uploader is the EverDriven connector (workers/everdriven-sync, on Xpert);
+ * it authenticates with DISPATCH_UPLOAD_PASSWORD. The relay to the bot uses
+ * BOT_UPLOAD_PASSWORD (the bot's own) and stays off until that is set.
  */
 
 function passwordOk(given: string): boolean {
@@ -66,12 +67,15 @@ export async function POST(req: NextRequest) {
   }
 
   // Keep the bot alive during the transition: relay the identical upload.
+  // The bot has its own password, so the relay only runs once BOT_UPLOAD_PASSWORD
+  // is configured — never with the password the uploader sent us.
   let forwarded = "";
   const botUrl = process.env.BOT_UPLOAD_URL;
-  if (botUrl) {
+  const botPassword = process.env.BOT_UPLOAD_PASSWORD;
+  if (botUrl && botPassword) {
     try {
       const relay = new FormData();
-      relay.set("password", password);
+      relay.set("password", botPassword);
       relay.set("file", new Blob([csvText], { type: "text/csv" }), file.name);
       const res = await fetch(`${botUrl.replace(/\/$/, "")}/upload-schedule`, {
         method: "POST",

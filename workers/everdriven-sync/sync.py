@@ -193,14 +193,21 @@ def fetch_csv() -> tuple[int, bytes]:
                 log("No 'Download all runs' button (likely no runs today).")
                 return EXIT_EMPTY, b""
 
-            # Select every status so cancelled/no-show trips come along too.
+            # Select every status so cancelled/no-show trips come along too. The
+            # current portal already exports every status by default and has no
+            # such filter button, so only touch it when it exists.
+            status_btn = page.get_by_role("button", name="Status", exact=True)
             try:
-                page.get_by_role("button", name="Status", exact=True).first.click(timeout=15000)
+                if status_btn.count() == 0:
+                    raise LookupError("no Status filter on this portal version")
+                status_btn.first.click(timeout=15000)
                 page.wait_for_timeout(700)
                 page.get_by_text("Select All", exact=True).first.click(timeout=8000)
                 page.wait_for_timeout(400)
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(800)
+            except LookupError:
+                pass
             except Exception as exc:  # noqa: BLE001
                 log(f"WARN: could not select all statuses ({exc}); continuing.")
 

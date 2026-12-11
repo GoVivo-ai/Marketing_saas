@@ -6,7 +6,7 @@ import { auth, signOut } from "@/lib/auth";
 import { getWorkspaceContext } from "@/lib/data";
 import { isRingCentralConnected } from "@/lib/settings";
 import { getMaintenance } from "@/lib/settings";
-import { canManageWorkspace, canUseDispatch, isWorkspaceAgent } from "@/lib/permissions";
+import { canUseDispatch, isWorkspaceAgent } from "@/lib/permissions";
 import { VivoLogo } from "@/components/app/vivo-logo";
 import { LocalDateTime } from "@/components/app/local-datetime";
 import { AppSidebar } from "@/components/app/sidebar";
@@ -86,13 +86,9 @@ export default async function AppLayout({
   const softphone = session?.user?.id
     ? await isRingCentralConnected(session.user.id)
     : false;
-  const [canManageActive, isAgent, canDispatch] = active
-    ? await Promise.all([
-        canManageWorkspace(active.id),
-        isWorkspaceAgent(active.id),
-        canUseDispatch(active.id),
-      ])
-    : [false, false, false];
+  const [isAgent, canDispatch] = active
+    ? await Promise.all([isWorkspaceAgent(active.id), canUseDispatch(active.id)])
+    : [false, false];
 
   const initials = (session.user.name ?? "U")
     .split(" ")
@@ -111,7 +107,6 @@ export default async function AppLayout({
           workspaces={workspaces}
           activeWorkspaceId={active?.id ?? null}
           role={role}
-          canManageActive={canManageActive}
           isAgent={isAgent}
           canDispatch={canDispatch}
         />

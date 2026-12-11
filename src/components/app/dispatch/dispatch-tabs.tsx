@@ -2,16 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Users, CalendarClock, LifeBuoy, PlugZap, MessagesSquare, Megaphone, Workflow } from "lucide-react";
+import { Users, CalendarClock, LifeBuoy, PlugZap, MessagesSquare, Megaphone, Workflow, Route, Braces } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const TABS = [
   { href: "/dispatch", label: "Drivers", icon: Users, match: (p: string) => p === "/dispatch" || p.startsWith("/dispatch/drivers") },
   { href: "/dispatch/trips", label: "Trips", icon: CalendarClock, match: (p: string) => p.startsWith("/dispatch/trips") },
   { href: "/dispatch/covers", label: "Absences & covers", icon: LifeBuoy, match: (p: string) => p.startsWith("/dispatch/covers") },
+  { href: "/dispatch/routes", label: "Routes", icon: Route, match: (p: string) => p.startsWith("/dispatch/routes") },
   { href: "/dispatch/messages", label: "Messages", icon: MessagesSquare, match: (p: string) => p.startsWith("/dispatch/messages") },
   { href: "/dispatch/broadcasts", label: "Broadcasts", icon: Megaphone, match: (p: string) => p.startsWith("/dispatch/broadcasts") },
   { href: "/dispatch/automations", label: "Automations", icon: Workflow, match: (p: string) => p.startsWith("/dispatch/automations") },
+  { href: "/dispatch/api", label: "API", icon: Braces, match: (p: string) => p.startsWith("/dispatch/api") },
   { href: "/dispatch/connector", label: "Portal connector", icon: PlugZap, match: (p: string) => p.startsWith("/dispatch/connector") },
 ];
 

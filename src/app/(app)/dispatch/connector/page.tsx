@@ -9,6 +9,7 @@ import { getConnectorState, getRecentSyncs } from "@/lib/dispatch/connector-data
 import type { PortalSyncResult } from "@/lib/db/schema";
 import { IssueTokenButton, ScheduleForm } from "@/components/app/dispatch/connector-setup";
 import { PortalRefresh } from "@/components/app/dispatch/portal-refresh";
+import { DATASETS, DATASET_NAMES } from "@/lib/dispatch/portal-data";
 
 export const dynamic = "force-dynamic";
 
@@ -133,6 +134,44 @@ export default async function ConnectorPage() {
               </div>
             </CardContent>
           )}
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Portal data</CardTitle>
+            <CardDescription>
+              Read from the portal&apos;s own API with the same session, inside the schedule window. Connector v2.1 or later.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="divide-y text-sm">
+              {DATASET_NAMES.map((name) => {
+                const d = state.datasets[name] ?? {};
+                return (
+                  <li key={name} className="flex flex-wrap items-start justify-between gap-2 py-2.5 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="font-medium">{DATASETS[name].label}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {DATASETS[name].description} Every {DATASETS[name].minutes >= 60 ? `${DATASETS[name].minutes / 60} h` : `${DATASETS[name].minutes} min`}.
+                      </p>
+                      {d.error && <p className="text-xs text-red-700 dark:text-red-400">{d.error}</p>}
+                    </div>
+                    <span className="text-right text-xs text-muted-foreground tabular-nums">
+                      {d.deliveredAt ? (
+                        <>
+                          {d.count ?? 0} items
+                          <br />
+                          {formatDistanceToNowStrict(new Date(d.deliveredAt), { addSuffix: true })}
+                        </>
+                      ) : (
+                        "Not read yet"
+                      )}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </CardContent>
         </Card>
 
         <Card>

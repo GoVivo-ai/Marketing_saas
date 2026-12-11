@@ -15,6 +15,11 @@ which client this connector feeds):
     POST /api/connectors/everdriven/poll    every ~20 s: heartbeat + "anything to do?"
     POST /api/connectors/everdriven/runs    the CSV for the job it was given
     POST /api/connectors/everdriven/report  why a job couldn't be done
+    POST /api/connectors/everdriven/data    a dataset Martech asked for (drivers,
+                                            routes, offers, runs), read from the
+                                            portal's own GraphQL API with the
+                                            page's session — read-only, no rider
+                                            names or contacts are requested
 
 Session: a PERSISTENT browser profile. A person signs in once through a
 remote view of the browser (`login` mode); downloads reuse that session. The
@@ -27,6 +32,7 @@ Modes:
     python sync.py agent   # default: poll Martech and run the downloads it asks for
     python sync.py once    # one download + upload right now, then exit (testing)
     python sync.py fetch   # internal: download only (used by agent/once in a subprocess)
+    python sync.py data drivers,runs   # internal: read datasets into last_data.json
 
 Config (environment):
     MARTECH_URL          e.g. https://platform.govivo.ai
@@ -55,8 +61,11 @@ PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
 EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 LAST_CSV = DATA_DIR / "last_runs.csv"
+LAST_DATA = DATA_DIR / "last_data.json"
+DRIVERS_URL = "https://sp.everdriven.com/drivers"
+GRAPHQL_URL = "https://sp-api.everdriven.com/api/Graphql"
 
 
 def log(msg: str) -> None:
@@ -133,6 +142,48 @@ def run_login() -> int:
     return EXIT_OK if ok else EXIT_NEEDS_LOGIN
 
 
+def wait_signed_in(page, ready) -> tuple[bool, bool]:
+    """Waits for `ready(page)` while the portal settles its session. Returns
+    (signed_in, needs_login). Picks the saved account on Microsoft's account
+    picker (no password involved); a real password form means the session expired."""
+    # The portal may bounce through B2C redirects while it silently
+    # refreshes the session. Wait for the schedule, or a real sign-in form.
+    signed_in = needs_login = False
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if ready(page):
+            signed_in = True
+            break
+        url = (page.url or "").lower()
+        on_ms = "b2clogin.com" in url or "login.microsoftonline" in url
+        if on_ms:
+            # "Pick an account" screen: choose the saved tile (no password involved).
+            try:
+                tiles = page.locator('#tilesHolder [role="button"], div.table[role="button"], '
+                                     'div.tile, [data-test-id="accountTile"]')
+                for i in range(tiles.count()):
+                    t = tiles.nth(i)
+                    txt = (t.inner_text(timeout=1000) or "").lower()
+                    if "another account" not in txt and "use another" not in txt:
+                        log("Account picker shown; selecting the saved account.")
+                        t.click(timeout=3000)
+                        page.wait_for_timeout(3000)
+                        break
+                else:
+                    pass
+            except Exception:
+                pass
+            try:
+                if page.locator('input[type="password"], #password').count() > 0:
+                    needs_login = True
+                    break
+            except Exception:
+                pass
+        page.wait_for_timeout(2000)
+
+    return signed_in, needs_login
+
+
 # ── one fetch ────────────────────────────────────────────────────────────────
 def fetch_csv() -> tuple[int, bytes]:
     from playwright.sync_api import sync_playwright
@@ -145,40 +196,7 @@ def fetch_csv() -> tuple[int, bytes]:
         try:
             page.goto(SCHEDULE_URL, wait_until="domcontentloaded", timeout=60000)
 
-            # The portal may bounce through B2C redirects while it silently
-            # refreshes the session. Wait for the schedule, or a real sign-in form.
-            signed_in = needs_login = False
-            deadline = time.time() + 90
-            while time.time() < deadline:
-                if on_schedule(page):
-                    signed_in = True
-                    break
-                url = (page.url or "").lower()
-                on_ms = "b2clogin.com" in url or "login.microsoftonline" in url
-                if on_ms:
-                    # "Pick an account" screen: choose the saved tile (no password involved).
-                    try:
-                        tiles = page.locator('#tilesHolder [role="button"], div.table[role="button"], '
-                                             'div.tile, [data-test-id="accountTile"]')
-                        for i in range(tiles.count()):
-                            t = tiles.nth(i)
-                            txt = (t.inner_text(timeout=1000) or "").lower()
-                            if "another account" not in txt and "use another" not in txt:
-                                log("Account picker shown; selecting the saved account.")
-                                t.click(timeout=3000)
-                                page.wait_for_timeout(3000)
-                                break
-                        else:
-                            pass
-                    except Exception:
-                        pass
-                    try:
-                        if page.locator('input[type="password"], #password').count() > 0:
-                            needs_login = True
-                            break
-                    except Exception:
-                        pass
-                page.wait_for_timeout(2000)
+            signed_in, needs_login = wait_signed_in(page, on_schedule)
 
             if not signed_in:
                 try:
@@ -227,6 +245,133 @@ def fetch_csv() -> tuple[int, bytes]:
         finally:
             ctx.close()
     return EXIT_OK, data
+
+
+# ── datasets (the portal's GraphQL API) ──────────────────────────────────────
+# The portal's pages read everything from one GraphQL endpoint with the
+# signed-in session's bearer token. We open the drivers page once to get that
+# token (and the provider id) and run a few read-only queries. Rider names,
+# parents' contacts and home addresses are deliberately NOT requested.
+_LOC = "name city state"
+QUERIES: dict[str, str] = {
+    "drivers": """query($p: ID!) { drivers(mrmProvider: $p, bypassPagination: true) { totalItemCount results {
+        keyValue payload { driverCode mDDCode firstName lastName picURL eligibleFlag eligibleDistricts deleteFlag
+        vehicleInfo { make model color licensePlate } } } } }""",
+    "routes": """query($p: ID!) { provider(mrmProvider: $p, providerId: $p) { acceptedOffers(bypassPagination: true) {
+        totalItemCount results { ...Route } } } }""",
+    "offers": """query($p: ID!) { provider(mrmProvider: $p, providerId: $p) { openOffers(bypassPagination: true) {
+        totalItemCount results { ...Route } } } }""",
+    "runs": """query($p: ID!, $s: DateTime!, $e: DateTime!) { provider(mrmProvider: $p, providerId: $p) {
+        runsV2(startDate: $s, endDate: $e, bypassPagination: true) { totalItemCount results {
+          keyValue passengers requirements equipment { name count }
+          payload { vehicleRunID routeName runState miles dueDateTLT districts
+            driverInfo { driverCode driverName vehicleLicense driverSubstituteFlag }
+            stops { order dueTimeTLT pUTripGUIDs dOTripGUIDs location { %s } }
+            trips { tripNumber tripState serviceLevel requiresMonitor requirements equipment } } } } } }""" % _LOC,
+}
+ROUTE_FRAGMENT = """fragment Route on SubscriptionRun {
+  keyValue requirements tripDays equipment { name count } offer { offerStatus offeredToProviderUTC }
+  payload { routeName subscriptionRunId startDate endDate districts tripTypes pickupAMPM
+    driverInfo { driverCode driverName } substituteDriverInfo { driverCode driverName }
+    schedules { dayOfWeek tripType estimatedMiles estimatedPayAmount numberOfStops
+      firstPickUp { dueTimeTLT location { name city personalLocation } }
+      lastDropOff { dueTimeTLT location { name city personalLocation } } } } }"""
+
+
+def fetch_data(names: list[str]) -> int:
+    """Reads the requested datasets into last_data.json: {name: {items, total} | {error}}."""
+    from playwright.sync_api import sync_playwright
+
+    names = [n for n in names if n in QUERIES]
+    cap: dict = {}
+    out: dict = {}
+    with sync_playwright() as p:
+        ctx = launch(p, headless=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        def on_request(req):
+            if "sp-api.everdriven.com" in req.url and req.headers.get("authorization") and "auth" not in cap:
+                cap["auth"] = req.headers["authorization"]
+            if "sp-api.everdriven.com" in req.url and req.post_data and "provider" not in cap:
+                try:
+                    v = (json.loads(req.post_data) or {}).get("variables") or {}
+                    if v.get("mrmProvider"):
+                        cap["provider"] = v["mrmProvider"]
+                except Exception:
+                    pass
+
+        page.on("request", on_request)
+        try:
+            page.goto(DRIVERS_URL, wait_until="domcontentloaded", timeout=60000)
+            signed_in, needs_login = wait_signed_in(page, lambda _p: "auth" in cap and "provider" in cap)
+            if not signed_in:
+                if needs_login:
+                    log("Session expired: the portal is asking for a sign-in. Run login mode.")
+                    return EXIT_NEEDS_LOGIN
+                log(f"Drivers page did not load in time (url={page.url!r}).")
+                return EXIT_NOT_LOADED
+            today = dt.datetime.now(PT).date().isoformat()
+            for name in names:
+                query = QUERIES[name] + ("\n" + ROUTE_FRAGMENT if "...Route" in QUERIES[name] else "")
+                variables = {"p": cap["provider"], "s": f"{today}T00:00:00", "e": f"{today}T23:59:59"}
+                if name != "runs":
+                    variables = {"p": cap["provider"]}
+                try:
+                    resp = page.request.post(GRAPHQL_URL, timeout=120000, data=json.dumps({"query": query, "variables": variables}),
+                                             headers={"authorization": cap["auth"], "content-type": "application/json"})
+                    body = resp.json()
+                    if resp.status != 200 or body.get("errors"):
+                        msg = "; ".join(e.get("message", "?") for e in body.get("errors") or []) or f"HTTP {resp.status}"
+                        out[name] = {"error": f"The portal refused the query: {msg}"[:400]}
+                        continue
+                    node = body["data"]
+                    node = node["drivers"] if name == "drivers" else node["provider"][
+                        {"routes": "acceptedOffers", "offers": "openOffers", "runs": "runsV2"}[name]]
+                    out[name] = {"items": node.get("results") or [], "total": node.get("totalItemCount")}
+                    log(f"Read {name}: {len(out[name]['items'])} of {node.get('totalItemCount')}.")
+                except Exception as exc:  # noqa: BLE001
+                    out[name] = {"error": f"Couldn't read {name}: {exc}"[:400]}
+        finally:
+            ctx.close()
+    LAST_DATA.write_text(json.dumps(out))
+    return EXIT_OK
+
+
+def read_data(names: list[str]) -> int:
+    max_run = int(os.environ.get("FETCH_MAX_SECONDS", "360"))
+    try:
+        return subprocess.run([sys.executable, __file__, "data", ",".join(names)], timeout=max_run, check=False).returncode
+    except subprocess.TimeoutExpired:
+        log(f"Data read exceeded {max_run}s and was killed.")
+        return EXIT_NOT_LOADED
+
+
+def run_data(names: list[str]) -> tuple[str, str | None]:
+    """Reads the datasets and hands each to Martech. Returns the agent state to report next."""
+    try:
+        LAST_DATA.unlink()
+    except FileNotFoundError:
+        pass
+    code = read_data(names)
+    if code != EXIT_OK:
+        state, error = FAILURES.get(code, ("error", f"Data read failed (exit {code})."))
+        for name in names:
+            try:
+                api("data", json={"dataset": name, "error": error})
+            except Exception:
+                pass
+        if code == EXIT_NEEDS_LOGIN:
+            write_status(session="expired", last_result=state, last_attempt=dt.datetime.now(PT).isoformat())
+        return state, (None if state == "ok" else error)
+    results = json.loads(LAST_DATA.read_text()) if LAST_DATA.exists() else {}
+    for name in names:
+        payload = {"dataset": name, **(results.get(name) or {"error": "Nothing was read."})}
+        try:
+            resp = api("data", timeout=180, json=payload)
+            log(f"Delivered {name}: HTTP {resp.status_code} {resp.text[:160]}")
+        except Exception as exc:
+            log(f"Couldn't deliver {name}: {exc}")
+    return "ok", None
 
 
 # ── talking to Martech ───────────────────────────────────────────────────────
@@ -334,6 +479,7 @@ def run_agent() -> int:
             body = resp.json()
             pause = int(body.get("pollSeconds") or 20)
             job = body.get("job")
+            wanted = [d for d in (body.get("data") or []) if d in QUERIES]
         except Exception as exc:
             log(f"Can't reach Martech: {exc}")
             time.sleep(60)
@@ -342,6 +488,10 @@ def run_agent() -> int:
             log(f"Job {job.get('id')} ({job.get('trigger')}): downloading.")
             state, error = run_job(job.get("id"))
             continue  # poll right away: reports the new state, maybe a queued refresh
+        if wanted:
+            log(f"Reading from the portal: {', '.join(wanted)}.")
+            state, error = run_data(wanted)
+            continue
         time.sleep(pause)
 
 
@@ -354,6 +504,8 @@ def main() -> int:
         return run_once()
     if mode == "fetch":
         return run_fetch()
+    if mode == "data":
+        return fetch_data((sys.argv[2] if len(sys.argv) > 2 else "").split(","))
     return run_agent()
 
 

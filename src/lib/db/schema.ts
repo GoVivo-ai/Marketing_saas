@@ -941,6 +941,10 @@ export const drivers = pgTable(
      * with EverDriven's requirements.
      */
     equipment: jsonb("equipment").$type<DriverEquipment>().notNull().default({}),
+    /** Gets the "close your trip" text after each run ends (chronic late closers). */
+    closeNudge: boolean("close_nudge").notNull().default(false),
+    /** Never texted by automations or broadcasts (replied STOP, or asked us to). */
+    smsOptOut: boolean("sms_opt_out").notNull().default(false),
     notes: text("notes"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -1173,6 +1177,142 @@ export const portalSyncs = pgTable(
     index("portal_sync_status_idx").on(t.connectionId, t.status),
   ],
 );
+
+// ─────────────────────────────────────────────────────────────────────────
+// Dispatch messaging — the texts to and from drivers, on the client's line
+// ─────────────────────────────────────────────────────────────────────────
+
+/**
+ * How a workspace texts its drivers: which connected RingCentral user's line
+ * sends, what each automation does (off / shadow / live), the timing knobs
+ * and the message templates. Shadow mode writes what would have gone out to
+ * the log without sending it, so a new automation can run next to whatever it
+ * replaces before it takes over. Settings and templates are JSON on purpose:
+ * they are read through lib/dispatch/messaging/config.ts, which fills defaults.
+ */
+export const dispatchMessaging = pgTable("dispatch_messaging", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  workspaceId: text("workspace_id")
+    .notNull()
+    .unique()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  /** Whose RingCentral connection (and number) the automations use. */
+  senderUserId: text("sender_user_id").references(() => users.id, { onDelete: "set null" }),
+  features: jsonb("features").$type<Record<string, string>>().notNull().default({}),
+  settings: jsonb("settings").$type<Record<string, unknown>>().notNull().default({}),
+  templates: jsonb("templates").$type<Record<string, unknown>>().notNull().default({}),
+  /** Where reading the line's texts and calls picks up on the next tick. */
+  inboundCursor: timestamp("inbound_cursor"),
+  callCursor: timestamp("call_cursor"),
+  /** Lease so two overlapping ticks never work the same workspace. */
+  tickLockedUntil: timestamp("tick_locked_until"),
+  lastTickAt: timestamp("last_tick_at"),
+  lastTickError: text("last_tick_error"),
+  lastTickSummary: jsonb("last_tick_summary").$type<Record<string, number>>(),
+  updatedById: text("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/**
+ * Every message on the dispatch line, both ways, and every post to the team
+ * chat: the log, and the outbox (rows wait as "scheduled" until a tick sends
+ * them). `dedup_key` makes each automation fire once — a reminder per driver
+ * and pickup, a weekly tip per driver and week — however often ticks run.
+ */
+export const dispatchMessages = pgTable(
+  "dispatch_messages",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** out | in */
+    direction: text("direction").notNull(),
+    /** sms | mms | chat | call */
+    channel: text("channel").notNull().default("sms"),
+    /**
+     * reminder | close_nudge | tip | broadcast | auto_reply | missed_call_text |
+     * escalation | manual | human (sent by a person from the line, outside
+     * Martech) | alert | relay (inbound copied to the team chat) | inbound |
+     * missed_call | test
+     */
+    kind: text("kind").notNull(),
+    /** scheduled | sending | sent | failed | skipped | shadow | received */
+    status: text("status").notNull(),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    /** The other party, E.164. Null for team-chat posts. */
+    phone: text("phone"),
+    /** Our number on the message. */
+    linePhone: text("line_phone"),
+    body: text("body"),
+    language: text("language"),
+    /** Inbound only: checking_in | running_late | arrived | issue | courtesy | stop | unknown */
+    intent: text("intent"),
+    dedupKey: text("dedup_key"),
+    broadcastId: text("broadcast_id"),
+    sendAfter: timestamp("send_after"),
+    /** Not sent by then → skipped (a reminder an hour late is noise). */
+    expiresAt: timestamp("expires_at"),
+    sentAt: timestamp("sent_at"),
+    error: text("error"),
+    rcMessageId: text("rc_message_id"),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("dispatch_message_dedup").on(t.workspaceId, t.dedupKey),
+    index("dispatch_message_created_idx").on(t.workspaceId, t.createdAt),
+    index("dispatch_message_outbox_idx").on(t.workspaceId, t.status, t.sendAfter),
+    index("dispatch_message_driver_idx").on(t.driverId, t.createdAt),
+    index("dispatch_message_phone_idx").on(t.workspaceId, t.phone, t.createdAt),
+    index("dispatch_message_rc_idx").on(t.workspaceId, t.rcMessageId),
+    index("dispatch_message_broadcast_idx").on(t.broadcastId, t.status),
+  ],
+);
+
+/**
+ * A one-off message to many drivers (a policy change, a safety reminder, a
+ * school closure). Starting it writes one outbox row per driver and part; the
+ * ticks then send them paced, and anything still unsent at `end_at` is dropped.
+ */
+export const dispatchBroadcasts = pgTable(
+  "dispatch_broadcasts",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    bodyEn: text("body_en"),
+    bodyEs: text("body_es"),
+    audience: jsonb("audience").$type<BroadcastAudience>().notNull(),
+    /** One image or PDF sent as MMS with each text (base64, ≤ 1 MB). */
+    attachmentName: text("attachment_name"),
+    attachmentType: text("attachment_type"),
+    attachmentData: text("attachment_data"),
+    startAt: timestamp("start_at").notNull(),
+    endAt: timestamp("end_at"),
+    /** draft | scheduled | sending | done | canceled */
+    status: text("status").notNull().default("scheduled"),
+    recipients: integer("recipients"),
+    startedAt: timestamp("started_at"),
+    finishedAt: timestamp("finished_at"),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("dispatch_broadcast_workspace_idx").on(t.workspaceId, t.startAt)],
+);
+
+export type BroadcastAudience = {
+  /** all | language | areas | drivers */
+  type: "all" | "language" | "areas" | "drivers";
+  language?: "en" | "es";
+  areas?: string[];
+  driverIds?: string[];
+};
 
 export type PortalSyncResult = {
   parsed: number;

@@ -3,6 +3,7 @@
  * check access first (see canUseDispatch in lib/permissions).
  */
 import { and, asc, count, desc, eq, gte, ilike, inArray, lte, or, sql } from "drizzle-orm";
+import { getDriverMessages } from "./messaging/data";
 import { db, schema } from "@/lib/db";
 import { businessDay } from "@/lib/business-time";
 import { tripBucket, type TripBucket } from "./trips";
@@ -166,6 +167,19 @@ export type TimelineItem =
       status: string;
       payment: string | null;
       comments: string | null;
+    }
+  | {
+      type: "message";
+      id: string;
+      kind: string;
+      direction: string;
+      channel: string;
+      status: string;
+      body: string | null;
+      intent: string | null;
+      error: string | null;
+      at: Date;
+      author: string | null;
     };
 
 export async function getDriverProfile(workspaceId: string, driverId: string) {
@@ -214,7 +228,23 @@ export async function getDriverProfile(workspaceId: string, driverId: string) {
     .orderBy(desc(schema.driverCovers.affectedOn))
     .limit(200);
 
+  // Automated reminders, replies, broadcasts — what went to and came from the driver.
+  const messages = await getDriverMessages(driverId);
+
   const timeline: TimelineItem[] = [
+    ...messages.map((m) => ({
+      type: "message" as const,
+      id: m.id,
+      kind: m.kind,
+      direction: m.direction,
+      channel: m.channel,
+      status: m.status,
+      body: m.body,
+      intent: m.intent,
+      error: m.error,
+      at: m.createdAt,
+      author: m.author,
+    })),
     ...events.map((e) => ({ type: "event" as const, ...e, meta: e.meta ?? null })),
     ...covers.map((c) => {
       const absent = c.driverId === driverId;

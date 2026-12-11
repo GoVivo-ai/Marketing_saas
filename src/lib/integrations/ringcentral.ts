@@ -765,6 +765,31 @@ async function teammateAccessToken(userId: string): Promise<string | null> {
 }
 
 /**
+ * Token and number for an automation that sends as a teammate (the dispatch
+ * line). Same rule as teammateAccessToken — a failed refresh never
+ * disconnects the person — but it says why, so the automation can show it.
+ */
+export async function automationAccessToken(
+  userId: string,
+): Promise<{ accessToken: string; fromNumber: string | null }> {
+  const tokens = await getRingCentralTokens(userId);
+  if (!tokens) throw new RingCentralNotConnectedError();
+  const token = await teammateAccessToken(userId);
+  if (!token) throw new RingCentralError("The line's RingCentral connection expired — reconnect it in Settings.");
+  return { accessToken: token, fromNumber: tokens.fromNumber };
+}
+
+/** A raw authenticated call, for callers that need the status or a multipart body. */
+export async function rcRaw(accessToken: string, path: string, init?: RequestInit): Promise<Response> {
+  const cfg = await rcConfig();
+  const url = path.startsWith("http") ? path : `${cfg.server}${path}`;
+  return fetch(url, {
+    ...init,
+    headers: { Authorization: `Bearer ${accessToken}`, ...(init?.headers ?? {}) },
+  });
+}
+
+/**
  * Texts with one number across the agents who connected RingCentral in the
  * platform, each read from that agent's own extension with the agent's own
  * connection — the way to see a team's history without an account-level

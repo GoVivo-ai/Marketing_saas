@@ -1,125 +1,265 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { encryptSecret } from "@/lib/crypto";
-import { canManageWorkspace } from "@/lib/permissions";
+import { getWorkspaceContext } from "@/lib/data";
+import { canUseDispatch, currentUser } from "@/lib/permissions";
 import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
-import { getGraphConfig, getSiteId } from "@/lib/integrations/ms-graph";
+import { normalizeLanguage, normalizeMdd, normalizeName, normalizePhone } from "@/lib/dispatch/normalize";
+import { searchDriversLite, todayPacific } from "@/lib/dispatch/data";
 
-export interface DispatchConnState {
-  error?: string;
-  success?: string;
-}
+export type ActionResult = { ok: true; id?: string } | { ok: false; message: string };
 
-/**
- * Saves (or updates) the workspace's Microsoft Graph connection. The secret
- * is optional on update — leaving it blank keeps the stored one. Credentials
- * are validated against Graph before persisting, so a typo never replaces a
- * working connection.
- */
-export async function saveDispatchConnection(
-  _prev: DispatchConnState,
-  formData: FormData,
-): Promise<DispatchConnState> {
-  const workspaceId = String(formData.get("workspaceId") ?? "");
-  if (!workspaceId || !(await canManageWorkspace(workspaceId)))
-    return { error: "You don't have permission to manage this workspace." };
-  if (await isDemoSession()) return { error: DEMO_BLOCKED_MSG };
+const NOTE_KINDS = new Set(["note", "call", "declined", "incident", "compliance", "status"]);
+const DRIVER_STATUSES = new Set(["onboarding", "active", "on_hold", "inactive"]);
+const ELIGIBILITY = new Set(["eligible", "not_eligible", "unknown"]);
+const COVER_STATUSES = new Set(["open", "covered", "uncovered"]);
 
-  const tenantId = String(formData.get("tenantId") ?? "").trim();
-  const clientId = String(formData.get("clientId") ?? "").trim();
-  const clientSecret = String(formData.get("clientSecret") ?? "").trim();
-  const siteUrl = String(formData.get("siteUrl") ?? "").trim();
-  const listName = String(formData.get("listName") ?? "").trim();
+const str = (v: FormDataEntryValue | null | undefined) => {
+  const s = typeof v === "string" ? v.trim() : "";
+  return s === "" ? null : s;
+};
+const isDay = (s: string | null): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s);
 
-  if (!tenantId || !clientId || !siteUrl || !listName)
-    return { error: "Tenant ID, Client ID, site URL and list are required." };
-  try {
-    new URL(siteUrl);
-  } catch {
-    return { error: "The site URL isn't a valid URL." };
-  }
-
-  const [existing] = await db()
-    .select({
-      id: schema.dispatchConnections.id,
-      clientSecretEnc: schema.dispatchConnections.clientSecretEnc,
-    })
-    .from(schema.dispatchConnections)
-    .where(eq(schema.dispatchConnections.workspaceId, workspaceId))
-    .limit(1);
-  if (!clientSecret && !existing)
-    return { error: "The client secret is required for a new connection." };
-
-  const clientSecretEnc = clientSecret
-    ? encryptSecret(clientSecret)
-    : existing!.clientSecretEnc;
-
-  // Probe Graph with the candidate credentials before saving anything.
-  try {
-    const { decryptSecret } = await import("@/lib/crypto");
-    await getSiteId({
-      tenantId,
-      clientId,
-      clientSecret: clientSecret || decryptSecret(clientSecretEnc),
-      siteUrl,
-      listName,
-    });
-  } catch (err) {
-    return {
-      error: `Connection test failed — nothing saved. ${err instanceof Error ? err.message.slice(0, 300) : ""}`,
-    };
-  }
-
-  if (existing) {
-    await db()
-      .update(schema.dispatchConnections)
-      .set({ tenantId, clientId, clientSecretEnc, siteUrl, listName, updatedAt: new Date() })
-      .where(eq(schema.dispatchConnections.id, existing.id));
-  } else {
-    await db().insert(schema.dispatchConnections).values({
-      workspaceId,
-      tenantId,
-      clientId,
-      clientSecretEnc,
-      siteUrl,
-      listName,
-    });
-  }
-  revalidatePath("/settings");
-  return { success: "Microsoft connection verified and saved." };
-}
-
-/** Removes the workspace's Microsoft connection (synced data stays). */
-export async function deleteDispatchConnection(formData: FormData) {
-  const workspaceId = String(formData.get("workspaceId") ?? "");
-  if (!workspaceId || !(await canManageWorkspace(workspaceId)))
-    throw new Error("You don't have permission to manage this workspace.");
-  if (await isDemoSession()) throw new Error(DEMO_BLOCKED_MSG);
-  await db()
-    .delete(schema.dispatchConnections)
-    .where(eq(schema.dispatchConnections.workspaceId, workspaceId));
-  revalidatePath("/settings");
-}
-
-/** Round-trip test of the stored connection: token + site lookup. */
-export async function testDispatchConnection(
-  workspaceId: string,
-): Promise<{ ok: boolean; message: string }> {
-  if (!(await canManageWorkspace(workspaceId)))
-    return { ok: false, message: "No permission." };
+/** Active workspace + the user, or a refusal. Every write goes through here. */
+async function guard(): Promise<
+  { ok: true; workspaceId: string; userId: string } | { ok: false; message: string }
+> {
   if (await isDemoSession()) return { ok: false, message: DEMO_BLOCKED_MSG };
-  const cfg = await getGraphConfig(workspaceId);
-  if (!cfg) return { ok: false, message: "No connection configured." };
-  try {
-    const siteId = await getSiteId(cfg);
-    return { ok: true, message: `Connected — site ${siteId.split(",")[0]}.` };
-  } catch (err) {
-    return {
-      ok: false,
-      message: err instanceof Error ? err.message.slice(0, 300) : "Failed.",
-    };
+  const u = await currentUser();
+  if (!u) return { ok: false, message: "Sign in again." };
+  const { active } = await getWorkspaceContext();
+  if (!active) return { ok: false, message: "No workspace selected." };
+  if (!(await canUseDispatch(active.id))) return { ok: false, message: "You don't have access to Dispatch." };
+  return { ok: true, workspaceId: active.id, userId: u.id };
+}
+
+async function ownDriver(workspaceId: string, driverId: string) {
+  const [row] = await db()
+    .select({ id: schema.drivers.id, name: schema.drivers.name, mdd: schema.drivers.mdd, area: schema.drivers.area, status: schema.drivers.status })
+    .from(schema.drivers)
+    .where(and(eq(schema.drivers.id, driverId), eq(schema.drivers.workspaceId, workspaceId)))
+    .limit(1);
+  return row ?? null;
+}
+
+function revalidateDispatch(driverId?: string | null) {
+  revalidatePath("/dispatch", "layout");
+  if (driverId) revalidatePath(`/dispatch/drivers/${driverId}`);
+}
+
+// ─── Timeline ────────────────────────────────────────────────────────────
+
+export async function addDriverEvent(
+  driverId: string,
+  input: { kind: string; body: string; occurredOn?: string | null },
+): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  if (!NOTE_KINDS.has(input.kind)) return { ok: false, message: "Unknown entry type." };
+  const body = input.body.trim();
+  if (!body) return { ok: false, message: "Write something first." };
+  if (!(await ownDriver(g.workspaceId, driverId))) return { ok: false, message: "Driver not found." };
+  const occurredAt = isDay(input.occurredOn ?? null) ? new Date(`${input.occurredOn}T12:00:00Z`) : new Date();
+  const [row] = await db()
+    .insert(schema.driverEvents)
+    .values({ workspaceId: g.workspaceId, driverId, kind: input.kind, body, occurredAt, authorId: g.userId })
+    .returning({ id: schema.driverEvents.id });
+  revalidateDispatch(driverId);
+  return { ok: true, id: row.id };
+}
+
+/** Logged when someone dials a driver from MARTECH, so the profile shows the touch. */
+export async function logDriverCall(driverId: string): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  if (!(await ownDriver(g.workspaceId, driverId))) return { ok: false, message: "Driver not found." };
+  await db()
+    .insert(schema.driverEvents)
+    .values({ workspaceId: g.workspaceId, driverId, kind: "call", body: "Called from MARTECH", authorId: g.userId });
+  revalidateDispatch(driverId);
+  return { ok: true };
+}
+
+// ─── Drivers ─────────────────────────────────────────────────────────────
+
+function driverFields(form: FormData) {
+  const name = str(form.get("name"));
+  const status = str(form.get("status")) ?? "active";
+  const eligibility = str(form.get("eligibility")) ?? "unknown";
+  return {
+    name,
+    status: DRIVER_STATUSES.has(status) ? status : "active",
+    eligibility: ELIGIBILITY.has(eligibility) ? eligibility : "unknown",
+    eligibilityNote: str(form.get("eligibilityNote")),
+    mdd: normalizeMdd(form.get("mdd")),
+    phone: normalizePhone(form.get("phone")),
+    phoneAlt: normalizePhone(form.get("phoneAlt")),
+    email: str(form.get("email"))?.toLowerCase() ?? null,
+    state: str(form.get("state")),
+    area: str(form.get("area")),
+    address: str(form.get("address")),
+    language: normalizeLanguage(form.get("language")),
+    hasRoutes: form.get("hasRoutes") !== "off",
+    emergencyName: str(form.get("emergencyName")),
+    emergencyPhone: normalizePhone(form.get("emergencyPhone")),
+    emergencyRelation: str(form.get("emergencyRelation")),
+    notes: str(form.get("notes")),
+  };
+}
+
+export async function createDriver(form: FormData): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const f = driverFields(form);
+  if (!f.name) return { ok: false, message: "Name is required." };
+  if (f.mdd) {
+    const [dup] = await db()
+      .select({ id: schema.drivers.id, name: schema.drivers.name })
+      .from(schema.drivers)
+      .where(and(eq(schema.drivers.workspaceId, g.workspaceId), eq(schema.drivers.mdd, f.mdd)))
+      .limit(1);
+    if (dup) return { ok: false, message: `MDD ${f.mdd} already belongs to ${dup.name}.` };
   }
+  const leadId = str(form.get("leadId"));
+  const [row] = await db()
+    .insert(schema.drivers)
+    .values({
+      ...f,
+      name: f.name,
+      normName: normalizeName(f.name),
+      workspaceId: g.workspaceId,
+      leadId,
+      eligibilityCheckedAt: f.eligibility !== "unknown" ? new Date() : null,
+    })
+    .returning({ id: schema.drivers.id });
+  await db().insert(schema.driverEvents).values({
+    workspaceId: g.workspaceId,
+    driverId: row.id,
+    kind: "status",
+    body: leadId ? "Added to the roster from their lead" : "Added to the roster",
+    authorId: g.userId,
+  });
+  revalidateDispatch(row.id);
+  return { ok: true, id: row.id };
+}
+
+export async function updateDriver(driverId: string, form: FormData): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const prev = await ownDriver(g.workspaceId, driverId);
+  if (!prev) return { ok: false, message: "Driver not found." };
+  const f = driverFields(form);
+  if (!f.name) return { ok: false, message: "Name is required." };
+  if (f.mdd && f.mdd !== prev.mdd) {
+    const [dup] = await db()
+      .select({ name: schema.drivers.name })
+      .from(schema.drivers)
+      .where(and(eq(schema.drivers.workspaceId, g.workspaceId), eq(schema.drivers.mdd, f.mdd)))
+      .limit(1);
+    if (dup) return { ok: false, message: `MDD ${f.mdd} already belongs to ${dup.name}.` };
+  }
+  const [before] = await db()
+    .select({ eligibility: schema.drivers.eligibility })
+    .from(schema.drivers)
+    .where(eq(schema.drivers.id, driverId));
+  await db()
+    .update(schema.drivers)
+    .set({
+      ...f,
+      name: f.name,
+      normName: normalizeName(f.name),
+      ...(before?.eligibility !== f.eligibility ? { eligibilityCheckedAt: new Date() } : {}),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.drivers.id, driverId));
+  if (prev.status !== f.status) {
+    await db().insert(schema.driverEvents).values({
+      workspaceId: g.workspaceId,
+      driverId,
+      kind: "status",
+      body: `Status: ${prev.status} → ${f.status}`,
+      authorId: g.userId,
+    });
+  }
+  if (before && before.eligibility !== f.eligibility) {
+    await db().insert(schema.driverEvents).values({
+      workspaceId: g.workspaceId,
+      driverId,
+      kind: "compliance",
+      body: `Eligibility: ${before.eligibility.replace("_", " ")} → ${f.eligibility.replace("_", " ")}${f.eligibilityNote ? ` — ${f.eligibilityNote}` : ""}`,
+      authorId: g.userId,
+    });
+  }
+  revalidateDispatch(driverId);
+  return { ok: true, id: driverId };
+}
+
+export async function searchDrivers(q: string) {
+  const g = await guard();
+  if (!g.ok || q.trim().length < 2) return [];
+  return searchDriversLite(g.workspaceId, q.trim());
+}
+
+// ─── Covers ──────────────────────────────────────────────────────────────
+
+export async function saveCover(coverId: string | null, form: FormData): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const driverId = str(form.get("driverId"));
+  const rescueDriverId = str(form.get("rescueDriverId"));
+  const driver = driverId ? await ownDriver(g.workspaceId, driverId) : null;
+  const rescue = rescueDriverId ? await ownDriver(g.workspaceId, rescueDriverId) : null;
+  const driverName = driver?.name ?? str(form.get("driverName"));
+  if (!driverName) return { ok: false, message: "Pick the driver who can't make it." };
+  const affectedOn = str(form.get("affectedOn"));
+  if (!isDay(affectedOn)) return { ok: false, message: "Pick the day they can't drive." };
+  const calledOn = str(form.get("calledOn")) ?? todayPacific();
+  if (!isDay(calledOn)) return { ok: false, message: "Invalid call date." };
+  const paymentRaw = str(form.get("payment"));
+  const payment = paymentRaw ? Number(paymentRaw.replace(/[$,\s]/g, "")) : null;
+  if (payment !== null && !Number.isFinite(payment)) return { ok: false, message: "Payment must be a number." };
+  const rescueDriverName = rescue?.name ?? str(form.get("rescueDriverName"));
+  const statusIn = str(form.get("status"));
+  const status = statusIn && COVER_STATUSES.has(statusIn) ? statusIn : rescueDriverName ? "covered" : "open";
+
+  const values = {
+    calledOn,
+    affectedOn,
+    receivedBy: str(form.get("receivedBy")),
+    company: str(form.get("company")) ?? "EverDriven",
+    driverId: driver?.id ?? null,
+    driverName,
+    area: str(form.get("area")) ?? driver?.area ?? null,
+    reason: str(form.get("reason")),
+    runs: str(form.get("runs")),
+    rescueDriverId: rescue?.id ?? null,
+    rescueDriverName,
+    rescueMdd: rescue?.mdd ?? normalizeMdd(form.get("rescueMdd")),
+    changedInPortalBy: str(form.get("changedInPortalBy")),
+    payment: payment === null ? null : payment.toFixed(2),
+    comments: str(form.get("comments")),
+    status,
+    updatedAt: new Date(),
+  };
+
+  let id = coverId;
+  if (coverId) {
+    const res = await db()
+      .update(schema.driverCovers)
+      .set(values)
+      .where(and(eq(schema.driverCovers.id, coverId), eq(schema.driverCovers.workspaceId, g.workspaceId)))
+      .returning({ id: schema.driverCovers.id });
+    if (!res.length) return { ok: false, message: "Absence not found." };
+  } else {
+    const [row] = await db()
+      .insert(schema.driverCovers)
+      .values({ ...values, workspaceId: g.workspaceId, receivedById: g.userId, createdById: g.userId })
+      .returning({ id: schema.driverCovers.id });
+    id = row.id;
+  }
+  revalidateDispatch(driver?.id);
+  if (rescue) revalidatePath(`/dispatch/drivers/${rescue.id}`);
+  return { ok: true, id: id ?? undefined };
 }

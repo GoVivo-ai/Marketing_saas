@@ -110,12 +110,15 @@ export function AppSidebar({
   role,
   canManageActive,
   isAgent,
+  canDispatch,
 }: {
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string | null;
   role?: string;
   canManageActive?: boolean;
   isAgent?: boolean;
+  /** Dispatch is its own grant: Vivo agents taking driver calls get it on top of Contact. */
+  canDispatch?: boolean;
 }) {
   const pathname = usePathname();
   const active =
@@ -130,9 +133,11 @@ export function AppSidebar({
       : null;
   // Filter inside each module, then drop the modules that end up empty so a
   // role never sees a heading with nothing under it.
+  const visible = (href: string) =>
+    href === "/dispatch" ? !!canDispatch : allowed ? allowed.has(href) : true;
   const groups = NAV_GROUPS.map((g) => ({
     ...g,
-    items: allowed ? g.items.filter((n) => allowed.has(n.href)) : g.items,
+    items: g.items.filter((n) => visible(n.href)),
   })).filter((g) => g.items.length > 0);
 
   // Which modules the user has folded. Persisted per browser so the rail

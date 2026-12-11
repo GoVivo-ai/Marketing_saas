@@ -81,6 +81,28 @@ export async function canManageMessageTemplates(workspaceId: string): Promise<bo
 }
 
 /**
+ * Dispatch (drivers, trips, covers): Vivo's dispatch team (operations), every
+ * Vivo account — agency members included, they take driver calls on the line —
+ * and the client's own admins/supervisors. A client's lead agents don't.
+ */
+export function canUseDispatchRole(role: Role | string | undefined, wsRole: WorkspaceRole | null): boolean {
+  if (role === "operations" || role === "agency_member" || isPlatformAdmin(role)) return true;
+  return wsRole === "admin" || wsRole === "supervisor";
+}
+
+export async function canUseDispatch(workspaceId: string): Promise<boolean> {
+  const u = await currentUser();
+  if (!u) return false;
+  if (canUseDispatchRole(u.role, null)) return true;
+  return canUseDispatchRole(u.role, await getWorkspaceRole(u.id, workspaceId));
+}
+
+/** Page/action guard for the Dispatch module. */
+export async function requireDispatchAccess(workspaceId: string | null | undefined) {
+  if (!workspaceId || !(await canUseDispatch(workspaceId))) redirect("/leads/queue");
+}
+
+/**
  * True when the current user is an agent inside the given workspace: they only
  * get Leads, Contact Queue and Pipeline. Vivo's agency_member accounts ARE the
  * calling agents, so they're agents everywhere; agency admins never are.

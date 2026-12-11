@@ -1,112 +1,68 @@
 import Link from "next/link";
-import {
-  MapPin,
-  Video,
-  Armchair,
-  ShieldAlert,
-  CalendarClock,
-} from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
+import { formatDistanceToNowStrict } from "date-fns";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { LeadsSearch } from "@/components/app/leads-search";
 import { LeadsFilter } from "@/components/app/leads-filter";
 import { Pagination } from "@/components/app/pagination";
-import { format } from "date-fns";
+import { ExportMenu } from "@/components/app/export-menu";
+import { CallDriverButton } from "@/components/app/dispatch/call-driver-button";
+import { DriverFormDialog } from "@/components/app/dispatch/driver-form-dialog";
+import { EligibilityBadge, StatusBadge } from "@/components/app/dispatch/badges";
 import { getWorkspaceContext } from "@/lib/data";
 import { exportAccess } from "@/lib/permissions";
-import { getDispatchDirectory } from "@/lib/dispatch-data";
-import { ExportMenu } from "@/components/app/export-menu";
+import { getDispatchStats, getDriverAreas, getDriverDirectory } from "@/lib/dispatch/data";
 
 export const dynamic = "force-dynamic";
 
-export default async function DispatchPage({
+function Stat({ label, value, hint, href, tone }: { label: string; value: React.ReactNode; hint?: string; href?: string; tone?: "warn" }) {
+  const body = (
+    <div className="rounded-lg border bg-card px-3.5 py-3 transition-colors hover:bg-accent/40">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`mt-1 truncate font-semibold tabular-nums ${typeof value === "string" ? "text-lg leading-8" : "text-2xl"} ${tone === "warn" ? "text-amber-600 dark:text-amber-400" : ""}`}>{value}</div>
+      {hint && <div className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</div>}
+    </div>
+  );
+  return href ? <Link href={href}>{body}</Link> : body;
+}
+
+export default async function DriversPage({
   searchParams,
 }: {
-  searchParams: Promise<{
-    q?: string;
-    area?: string;
-    status?: string;
-    page?: string;
-  }>;
+  searchParams: Promise<{ q?: string; area?: string; status?: string; language?: string; page?: string }>;
 }) {
   const { active } = await getWorkspaceContext();
-  if (!active) {
-    return (
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Dispatch</h1>
-        <p className="text-sm text-muted-foreground">No workspace selected.</p>
-      </div>
-    );
-  }
-  const exportMode = active ? await exportAccess(active.id) : "none";
-
+  if (!active) return null;
   const sp = await searchParams;
   const q = sp.q?.trim() || null;
-  const { drivers, total, page, totalPages, areas } = await getDispatchDirectory(
-    active.id,
-    {
+  const [stats, dir, areas, exportMode] = await Promise.all([
+    getDispatchStats(active.id),
+    getDriverDirectory(active.id, {
       q,
       area: sp.area ?? null,
       status: sp.status ?? null,
+      language: sp.language ?? null,
       page: Math.max(1, Number(sp.page) || 1),
-    },
-  );
+    }),
+    getDriverAreas(active.id),
+    exportAccess(active.id),
+  ]);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            {active.name} — Dispatch
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            The driver master — one record per driver, everything connected by
-            their MDD.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <ExportMenu dataset="dispatch" access={exportMode} />
-          <Link
-            href="/dispatch/schedule"
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-sm font-medium hover:bg-accent"
-          >
-            <CalendarClock className="h-3.5 w-3.5" />
-            Today&apos;s schedule
-          </Link>
-          <LeadsFilter
-            param="status"
-            icon="stage"
-            title="Status"
-            allLabel="All statuses"
-            activeValue={sp.status ?? null}
-            options={[
-              { value: "active", label: "Active" },
-              { value: "inactive", label: "Inactive" },
-            ]}
-          />
-          <LeadsFilter
-            param="area"
-            icon="city"
-            title="Area"
-            allLabel="All areas"
-            activeValue={sp.area ?? null}
-            options={areas.map((a) => ({ value: a, label: a }))}
-          />
-        </div>
+    <div className="space-y-5">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <Stat label="Active drivers" value={stats.drivers.active} hint={`${stats.drivers.noRoutes} without routes`} href="/dispatch?status=active" />
+        <Stat label="Onboarding" value={stats.drivers.onboarding} hint="Hired, not driving yet" href="/dispatch?status=onboarding" />
+        <Stat label="Runs today" value={stats.trips.total} hint={`${stats.trips.inProgress} in progress`} href="/dispatch/trips" />
+        <Stat label="Not accepted today" value={stats.trips.notAccepted} hint={`${stats.trips.declined} declined`} href="/dispatch/trips?show=attention" tone={stats.trips.notAccepted + stats.trips.declined > 0 ? "warn" : undefined} />
+        <Stat label="Absences ahead" value={stats.covers.upcoming} hint={`${stats.covers.open} still need a rescue`} href="/dispatch/covers?status=open" tone={stats.covers.open > 0 ? "warn" : undefined} />
+        <Stat
+          label="Portal sync"
+          value={stats.lastUpload ? formatDistanceToNowStrict(stats.lastUpload.at, { addSuffix: true }) : "Never"}
+          
+          hint={stats.lastUpload ? `${stats.lastUpload.rows} runs in the last file` : "Waiting for the EverDriven connector"}
+        />
       </div>
 
       <Card>
@@ -115,12 +71,49 @@ export default async function DispatchPage({
             <div>
               <CardTitle>Drivers</CardTitle>
               <CardDescription>
-                {total} {total === 1 ? "driver" : "drivers"}
+                {dir.total} {dir.total === 1 ? "driver" : "drivers"}
                 {q ? ` matching “${q}”` : ""}
               </CardDescription>
             </div>
-            <div className="w-full sm:w-72">
-              <LeadsSearch initialValue={q ?? ""} />
+            <div className="flex flex-wrap items-center gap-2">
+              <LeadsFilter
+                param="status"
+                icon="stage"
+                title="Status"
+                allLabel="All statuses"
+                activeValue={sp.status ?? null}
+                options={[
+                  { value: "active", label: "Active" },
+                  { value: "no_routes", label: "Active — no routes" },
+                  { value: "onboarding", label: "Onboarding" },
+                  { value: "on_hold", label: "On hold" },
+                  { value: "inactive", label: "Inactive" },
+                ]}
+              />
+              <LeadsFilter
+                param="area"
+                icon="city"
+                title="Area"
+                allLabel="All areas"
+                activeValue={sp.area ?? null}
+                options={areas.map((a) => ({ value: a, label: a }))}
+              />
+              <LeadsFilter
+                param="language"
+                icon="source"
+                title="Language"
+                allLabel="Any language"
+                activeValue={sp.language ?? null}
+                options={[
+                  { value: "es", label: "Spanish" },
+                  { value: "en", label: "English" },
+                ]}
+              />
+              <ExportMenu dataset="dispatch" access={exportMode} />
+              <DriverFormDialog />
+              <div className="w-full sm:w-64">
+                <LeadsSearch initialValue={q ?? ""} />
+              </div>
             </div>
           </div>
         </CardHeader>
@@ -131,106 +124,58 @@ export default async function DispatchPage({
                 <TableHead>Driver</TableHead>
                 <TableHead>MDD</TableHead>
                 <TableHead>Area</TableHead>
-                <TableHead>Contact</TableHead>
-                <TableHead>Equipment</TableHead>
-                <TableHead className="text-right">Covers</TableHead>
-                <TableHead className="text-right">Interactions</TableHead>
-                <TableHead>Last activity</TableHead>
+                <TableHead>Eligibility</TableHead>
+                <TableHead className="text-right">Runs today</TableHead>
+                <TableHead className="text-right" title="Absences in the last 30 days">Absences</TableHead>
+                <TableHead className="text-right" title="Declined runs in the last 30 days">Declined</TableHead>
+                <TableHead>Last touch</TableHead>
+                <TableHead className="w-0" />
               </TableRow>
             </TableHeader>
             <TableBody>
-              {drivers.map((d) => (
+              {dir.drivers.map((d) => (
                 <TableRow key={d.id}>
                   <TableCell>
-                    <Link
-                      href={`/dispatch/${d.id}`}
-                      className="font-medium hover:text-primary hover:underline"
-                    >
+                    <Link href={`/dispatch/drivers/${d.id}`} className="font-medium hover:text-primary hover:underline">
                       {d.name}
                     </Link>
                     <div className="mt-0.5 flex items-center gap-1.5">
-                      <Badge
-                        variant={d.status === "active" ? "default" : "secondary"}
-                        className="h-4 px-1.5 text-[10px] capitalize"
-                      >
-                        {d.status}
-                      </Badge>
-                      {d.status === "active" && !d.hasRoutes && (
-                        <span className="text-[10px] text-muted-foreground">
-                          no routes
-                        </span>
+                      <StatusBadge status={d.status} hasRoutes={d.hasRoutes} />
+                      {d.language && (
+                        <Badge variant="outline" className="h-4 px-1.5 text-[10px] uppercase">
+                          {d.language}
+                        </Badge>
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="font-mono text-xs">
-                    {d.mdd ?? "—"}
-                  </TableCell>
+                  <TableCell className="font-mono text-xs">{d.mdd ?? "—"}</TableCell>
+                  <TableCell className="text-sm">{d.area ?? "—"}</TableCell>
                   <TableCell>
-                    {d.area ? (
-                      <span className="flex items-center gap-1 text-sm">
-                        <MapPin className="h-3 w-3 text-muted-foreground" />
-                        {d.area}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
+                    <EligibilityBadge value={d.eligibility} />
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{d.tripsToday || "—"}</TableCell>
+                  <TableCell className="text-right tabular-nums">{d.absences30d || "—"}</TableCell>
+                  <TableCell className={`text-right tabular-nums ${d.declined30d > 0 ? "font-medium text-red-600 dark:text-red-400" : ""}`}>
+                    {d.declined30d || "—"}
                   </TableCell>
                   <TableCell className="text-xs text-muted-foreground">
-                    <div>{d.phone ?? "—"}</div>
-                    <div className="max-w-44 truncate">{d.email ?? ""}</div>
+                    {d.lastTouchAt ? formatDistanceToNowStrict(d.lastTouchAt, { addSuffix: true }) : "—"}
                   </TableCell>
                   <TableCell>
-                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
-                      {d.camera && (
-                        <span className="flex items-center gap-0.5" title="Camera installed">
-                          <Video className="h-3.5 w-3.5" />
-                        </span>
-                      )}
-                      {d.carSeats > 0 && (
-                        <span className="flex items-center gap-0.5" title="Car seats">
-                          <Armchair className="h-3.5 w-3.5" />
-                          {d.carSeats}
-                        </span>
-                      )}
-                      {d.boosterSeats > 0 && (
-                        <span title="Booster seats">B×{d.boosterSeats}</span>
-                      )}
-                      {!d.camera && d.carSeats === 0 && d.boosterSeats === 0 && "—"}
-                    </span>
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {d.coverCount || "—"}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">
-                    {d.interactionCount > 0 ? (
-                      <span className="inline-flex items-center gap-1">
-                        <ShieldAlert className="h-3 w-3 text-muted-foreground" />
-                        {d.interactionCount}
-                      </span>
-                    ) : (
-                      "—"
-                    )}
-                  </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">
-                    {d.lastInteractionAt
-                      ? format(d.lastInteractionAt, "MMM d, yyyy")
-                      : "—"}
+                    <CallDriverButton driverId={d.id} phone={d.phone} size="icon-sm" variant="ghost" />
                   </TableCell>
                 </TableRow>
               ))}
-              {drivers.length === 0 && (
+              {dir.drivers.length === 0 && (
                 <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="py-10 text-center text-sm text-muted-foreground"
-                  >
-                    No drivers match.
+                  <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
+                    {q || sp.area || sp.status || sp.language ? "No drivers match." : "No drivers yet. Add one, or import the roster."}
                   </TableCell>
                 </TableRow>
               )}
             </TableBody>
           </Table>
-          <Pagination page={page} totalPages={totalPages} />
+          <Pagination page={dir.page} totalPages={dir.totalPages} />
         </CardContent>
       </Card>
     </div>

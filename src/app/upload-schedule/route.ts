@@ -1,16 +1,28 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ingestScheduleCsv } from "@/lib/dispatch-schedule";
+import { eq } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
+import { ingestRunsCsv } from "@/lib/dispatch/ingest";
 
 export const maxDuration = 300;
 
-const ALEXYAH_WS = "3013ca8e-e48e-40d8-b707-8a1987bccc63";
+/** Whose roster the portal belongs to — AlexYah's, until a second provider shows up. */
+const DISPATCH_WORKSPACE_SLUG = process.env.DISPATCH_WORKSPACE_SLUG ?? "alexyah";
+
+async function dispatchWorkspaceId(): Promise<string | null> {
+  const [ws] = await db()
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.slug, DISPATCH_WORKSPACE_SLUG))
+    .limit(1);
+  return ws?.id ?? null;
+}
 
 /**
- * Drop-in replacement for the dispatch bot's /upload-schedule: the office
- * PC's everdriven-sync script POSTs the "all runs" CSV here (same multipart
- * contract — `password` + `file`), the platform ingests it WITH history and,
- * when BOT_UPLOAD_URL is set, forwards the identical upload to the bot so
+ * EverDriven's "all runs" CSV comes in here (same multipart contract as the
+ * dispatch bot — `password` + `file`) and feeds Dispatch → Trips, with history
+ * and status changes. While the bot still sends reminders, the optional relay
+ * (BOT_UPLOAD_URL) forwards the identical upload to the bot so
  * its Google Sheet and SMS reminders keep working untouched.
  *
  * The uploader is the EverDriven connector (workers/everdriven-sync, on Xpert);
@@ -57,11 +69,15 @@ export async function POST(req: NextRequest) {
     return html("<p>❌ Missing CSV file.</p>", 400);
   }
 
+  const workspaceId = await dispatchWorkspaceId();
+  if (!workspaceId) {
+    return html(`<p>❌ Workspace "${DISPATCH_WORKSPACE_SLUG}" not found.</p>`, 500);
+  }
   const csvText = await file.text();
-  const result = await ingestScheduleCsv(ALEXYAH_WS, csvText);
+  const result = await ingestRunsCsv(workspaceId, csvText);
   if (result.parsed === 0) {
     return html(
-      "<p>❌ No rows parsed. Make sure the CSV has Date, Start, Driver Name, Status.</p>",
+      "<p>❌ No rows parsed. Make sure the CSV has SR Name, Date, Start, Status.</p>",
       422,
     );
   }
@@ -90,6 +106,6 @@ export async function POST(req: NextRequest) {
   }
 
   return html(
-    `<p>✅ Ingested ${result.upserted} trips (${result.skipped} skipped).</p>${forwarded}`,
+    `<p>✅ ${result.parsed} runs: ${result.inserted} new, ${result.statusChanges} status changes, ${result.newDrivers} new drivers added from the portal, ${result.unmatched} without a driver.</p>${forwarded}`,
   );
 }

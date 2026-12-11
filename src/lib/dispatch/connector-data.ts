@@ -40,6 +40,7 @@ export async function getConnectorState(workspaceId: string) {
     timezone: conn.timezone,
     lastCheckedAt: lastDone?.finishedAt ?? null,
     inFlightId: inFlight?.id ?? null,
+    datasets: conn.datasets ?? {},
   };
 }
 

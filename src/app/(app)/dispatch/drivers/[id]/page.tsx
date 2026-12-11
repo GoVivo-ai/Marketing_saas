@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { format } from "date-fns";
+import { format, formatDistanceToNowStrict } from "date-fns";
 import {
   ArrowDownLeft,
   ArrowLeft,
@@ -35,6 +35,7 @@ import { TextDriverDialog } from "@/components/app/dispatch/messaging/text-drive
 import { TextingFlags } from "@/components/app/dispatch/messaging/texting-flags";
 import { KIND_LABEL } from "@/lib/dispatch/messaging/config";
 import { getMessagingSetup } from "@/lib/dispatch/messaging/data";
+import { getDriverPortal, weeklyPay } from "@/lib/dispatch/portal-views";
 
 export const dynamic = "force-dynamic";
 
@@ -143,7 +144,14 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
   const profile = await getDriverProfile(active.id, id);
   if (!profile) notFound();
   const { driver, lead, timeline, trips, stats, today } = profile;
-  const [session, setup] = await Promise.all([auth(), getMessagingSetup(active.id)]);
+  const [session, setup, portal] = await Promise.all([auth(), getMessagingSetup(active.id), getDriverPortal(active.id, id)]);
+  const routesPay = portal.routes.filter((r) => r.driverId === driver.id).reduce((sum, r) => sum + (weeklyPay(r) ?? 0), 0);
+  const initials = driver.name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0])
+    .join("")
+    .toUpperCase();
   const tz = setup.settings.timezone;
   const eq = driver.equipment ?? {};
   const upcoming = trips.filter((t) => t.tripDate >= today);
@@ -156,7 +164,16 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
       </Link>
 
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-start gap-3">
+          {driver.photoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={driver.photoUrl} alt="" className="size-12 shrink-0 rounded-full border object-cover" />
+          ) : (
+            <span className="flex size-12 shrink-0 items-center justify-center rounded-full border bg-muted text-sm font-medium text-muted-foreground">
+              {initials}
+            </span>
+          )}
+          <div className="min-w-0">
           <h2 className="text-xl font-semibold tracking-tight">{driver.name}</h2>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
             <StatusBadge status={driver.status} hasRoutes={driver.hasRoutes} />
@@ -170,6 +187,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
             )}
             {driver.language && <span>{driver.language === "es" ? "Spanish" : "English"}</span>}
             <EligibilityBadge value={driver.eligibility} />
+          </div>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -258,9 +276,90 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
               )}
             </CardContent>
           </Card>
+          {portal.routes.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Standing routes</CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  From EverDriven.{routesPay > 0 ? ` About $${routesPay.toLocaleString("en-US", { maximumFractionDigits: 0 })} a week estimated across the routes they drive.` : ""}
+                </p>
+              </CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Route</TableHead>
+                      <TableHead>Days</TableHead>
+                      <TableHead>Times</TableHead>
+                      <TableHead className="text-right">Est. / week</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {portal.routes.map((r) => {
+                      const sub = r.driverId !== driver.id;
+                      const s0 = r.schedules[0];
+                      const pay = weeklyPay(r);
+                      return (
+                        <TableRow key={r.id}>
+                          <TableCell className="text-sm">
+                            {r.routeName}
+                            {sub && (
+                              <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-500/15 dark:text-amber-300">
+                                Substitute{r.driverName ? ` for ${r.driverName}` : ""}
+                              </span>
+                            )}
+                            <div className="text-xs text-muted-foreground">{[r.startDate, r.endDate].filter(Boolean).join(" → ")}</div>
+                          </TableCell>
+                          <TableCell className="text-xs">{r.tripDays.join(" ") || s0?.day || "—"}</TableCell>
+                          <TableCell className="text-xs whitespace-nowrap tabular-nums">
+                            {s0?.firstPickup?.time ?? "—"}–{s0?.lastDropoff?.time ?? "—"}
+                            <div className="text-muted-foreground">{s0?.firstPickup?.name ?? s0?.lastDropoff?.name ?? ""}</div>
+                          </TableCell>
+                          <TableCell className="text-right text-sm tabular-nums">{pay != null && !sub ? `$${pay.toFixed(0)}` : "—"}</TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
         </div>
 
         <div className="space-y-5">
+          {portal.record && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">EverDriven</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <dl className="divide-y">
+                  <Row label="Eligibility">
+                    <span className="inline-flex flex-col">
+                      <EligibilityBadge value={portal.record.eligible ? "eligible" : "not_eligible"} />
+                      {driver.eligibilityCheckedAt && (
+                        <span className="text-xs text-muted-foreground">
+                          checked {formatDistanceToNowStrict(driver.eligibilityCheckedAt, { addSuffix: true })}
+                        </span>
+                      )}
+                    </span>
+                  </Row>
+                  <Row label="Driver ID">{portal.record.code}</Row>
+                  <Row label="Vehicle">
+                    {[portal.record.vehicle?.color, portal.record.vehicle?.make, portal.record.vehicle?.model].filter(Boolean).join(" ") || null}
+                  </Row>
+                  <Row label="Plate">{portal.record.vehicle?.plate ? <span className="font-mono">{portal.record.vehicle.plate}</span> : null}</Row>
+                  <Row label="Districts">
+                    {portal.record.districts.length ? (
+                      <span title={portal.record.districts.join(", ")}>
+                        {portal.record.districts.length} district{portal.record.districts.length === 1 ? "" : "s"}
+                      </span>
+                    ) : null}
+                  </Row>
+                </dl>
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Contact</CardTitle>

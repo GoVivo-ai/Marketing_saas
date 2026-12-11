@@ -11,6 +11,8 @@ import { CallDriverButton } from "@/components/app/dispatch/call-driver-button";
 import { TripStatusBadge } from "@/components/app/dispatch/badges";
 import { PortalRefresh } from "@/components/app/dispatch/portal-refresh";
 import { getConnectorState } from "@/lib/dispatch/connector-data";
+import { getPortalRun, getPortalRunsForDay, matchRun } from "@/lib/dispatch/portal-views";
+import { RunDetailSheet, type RunDetail } from "@/components/app/dispatch/portal/run-detail-sheet";
 
 export const dynamic = "force-dynamic";
 
@@ -23,7 +25,16 @@ const FILTERS: { key: string; label: string; buckets: TripBucket[] | null }[] = 
   { key: "closed", label: "Closed", buckets: ["closed"] },
 ];
 
-function TripsTable({ trips, showSince }: { trips: Trip[]; showSince?: boolean }) {
+function TripsTable({
+  trips,
+  showSince,
+  detail,
+}: {
+  trips: Trip[];
+  showSince?: boolean;
+  /** Trip id → link to its portal detail, when the portal has it. */
+  detail: Map<string, string>;
+}) {
   return (
     <Table>
       <TableHeader>
@@ -45,7 +56,13 @@ function TripsTable({ trips, showSince }: { trips: Trip[]; showSince?: boolean }
               {t.end ? <span className="text-muted-foreground">–{t.end}</span> : null}
             </TableCell>
             <TableCell className="max-w-72 truncate text-sm" title={t.run}>
-              {t.run}
+              {detail.get(t.id) ? (
+                <Link href={detail.get(t.id)!} scroll={false} className="underline-offset-2 hover:text-primary hover:underline">
+                  {t.run}
+                </Link>
+              ) : (
+                t.run
+              )}
             </TableCell>
             <TableCell className="text-sm">
               {t.driverId ? (
@@ -83,7 +100,7 @@ function TripsTable({ trips, showSince }: { trips: Trip[]; showSince?: boolean }
 export default async function TripsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ day?: string; show?: string }>;
+  searchParams: Promise<{ day?: string; show?: string; run?: string }>;
 }) {
   const { active } = await getWorkspaceContext();
   if (!active) return null;
@@ -92,11 +109,13 @@ export default async function TripsPage({
   const day = sp.day && /^\d{4}-\d{2}-\d{2}$/.test(sp.day) ? sp.day : today;
   const filter = FILTERS.find((f) => f.key === sp.show) ?? FILTERS[0];
 
-  const [days, all, stats, connector] = await Promise.all([
+  const [days, all, stats, connector, portalRuns, opened] = await Promise.all([
     getTripDays(active.id),
     getTripsForDay(active.id, day),
     getDispatchStats(active.id),
     getConnectorState(active.id),
+    getPortalRunsForDay(active.id, day),
+    sp.run && /^[0-9a-f-]{36}$/.test(sp.run) ? getPortalRun(active.id, sp.run) : Promise.resolve(null),
   ]);
   const dayList = [...new Set([...days, today])].sort();
   const attention = all.filter((t) => t.bucket === "not_accepted" || t.bucket === "declined");
@@ -112,8 +131,27 @@ export default async function TripsPage({
     return s ? `/dispatch/trips?${s}` : "/dispatch/trips";
   };
 
+  const detail = new Map<string, string>();
+  for (const t of all) {
+    const id = matchRun(portalRuns, t.run, t.start);
+    if (id) detail.set(t.id, href({ run: id }));
+  }
+  const runDetail: RunDetail | null = opened
+    ? {
+        ...opened.run,
+        driverMdd: opened.driverMdd,
+        driverPhone: opened.driverPhone,
+        updatedLabel: opened.run.lastSeenAt.toLocaleTimeString("en-US", {
+          hour: "numeric",
+          minute: "2-digit",
+          timeZone: connector?.timezone ?? "America/Los_Angeles",
+        }),
+      }
+    : null;
+
   return (
     <div className="space-y-5">
+      <RunDetailSheet run={runDetail} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-1">
           {dayList.map((d) => (
@@ -153,7 +191,7 @@ export default async function TripsPage({
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <TripsTable trips={attention} showSince />
+            <TripsTable trips={attention} showSince detail={detail} />
           </CardContent>
         </Card>
       )}
@@ -186,7 +224,7 @@ export default async function TripsPage({
         </CardHeader>
         <CardContent>
           {shown.length ? (
-            <TripsTable trips={shown} showSince={filter.key === "attention"} />
+            <TripsTable trips={shown} showSince={filter.key === "attention"} detail={detail} />
           ) : (
             <p className="py-8 text-center text-sm text-muted-foreground">
               {all.length ? "No runs in this view." : "No runs for this day yet."}

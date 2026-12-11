@@ -931,6 +931,12 @@ export const drivers = pgTable(
     eligibility: text("eligibility").notNull().default("unknown"),
     eligibilityNote: text("eligibility_note"),
     eligibilityCheckedAt: timestamp("eligibility_checked_at"),
+    /** The portal's own id for the driver ("Driver ID", not the MDD). Set by the portal sync. */
+    portalDriverCode: text("portal_driver_code"),
+    plate: text("plate"),
+    photoUrl: text("photo_url"),
+    /** District codes the portal lets them drive in. */
+    eligibleDistricts: jsonb("eligible_districts").$type<string[]>(),
     vehicle: text("vehicle"),
     emergencyName: text("emergency_name"),
     emergencyPhone: text("emergency_phone"),
@@ -1133,6 +1139,8 @@ export const portalConnections = pgTable(
     agentState: text("agent_state"),
     agentError: text("agent_error"),
     agentVersion: text("agent_version"),
+    /** Per dataset (drivers, routes, offers, runs): when it was asked for and last delivered. */
+    datasets: jsonb("datasets").$type<Record<string, PortalDatasetState>>().notNull().default({}),
     createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -1313,6 +1321,145 @@ export type BroadcastAudience = {
   areas?: string[];
   driverIds?: string[];
 };
+
+export type PortalDatasetState = {
+  requestedAt?: string;
+  deliveredAt?: string;
+  count?: number;
+  error?: string | null;
+};
+
+/** Every driver the portal lists for the provider, linked to the roster by MDD. */
+export const portalDrivers = pgTable(
+  "portal_drivers",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** The portal's GUID for the driver. */
+    portalId: text("portal_id").notNull(),
+    code: text("code"),
+    mdd: text("mdd"),
+    firstName: text("first_name"),
+    lastName: text("last_name"),
+    eligible: boolean("eligible").notNull().default(false),
+    districts: jsonb("districts").$type<string[]>().notNull().default([]),
+    vehicle: jsonb("vehicle").$type<{ make?: string | null; model?: string | null; color?: string | null; plate?: string | null }>(),
+    photoUrl: text("photo_url"),
+    deleted: boolean("deleted").notNull().default(false),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("portal_driver_unique").on(t.workspaceId, t.portalId),
+    index("portal_driver_mdd_idx").on(t.workspaceId, t.mdd),
+    index("portal_driver_code_idx").on(t.workspaceId, t.code),
+  ],
+);
+
+export type PortalRouteSchedule = {
+  day: string | null;
+  tripType: string | null;
+  miles: number | null;
+  pay: number | null;
+  stops: number | null;
+  students: number | null;
+  firstPickup: { time: string | null; name: string | null; city: string | null } | null;
+  lastDropoff: { time: string | null; name: string | null; city: string | null } | null;
+};
+
+/** Standing routes: the portal's accepted subscription runs, and offers still open to the provider. */
+export const portalRoutes = pgTable(
+  "portal_routes",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** The portal's subscription-run id. */
+    portalKey: text("portal_key").notNull(),
+    /** accepted | open | gone (no longer listed) */
+    status: text("status").notNull(),
+    routeName: text("route_name"),
+    startDate: date("start_date"),
+    endDate: date("end_date"),
+    districts: jsonb("districts").$type<string[]>().notNull().default([]),
+    tripTypes: jsonb("trip_types").$type<string[]>().notNull().default([]),
+    /** AM, PM or both. */
+    pickupAmPm: jsonb("pickup_am_pm").$type<string[]>().notNull().default([]),
+    tripDays: jsonb("trip_days").$type<string[]>().notNull().default([]),
+    driverCode: text("driver_code"),
+    driverName: text("driver_name"),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    substitutes: jsonb("substitutes").$type<{ code: string | null; name: string | null }[]>().notNull().default([]),
+    schedules: jsonb("schedules").$type<PortalRouteSchedule[]>().notNull().default([]),
+    requirements: jsonb("requirements").$type<string[]>().notNull().default([]),
+    equipment: jsonb("equipment").$type<{ name: string; count: number }[]>().notNull().default([]),
+    offeredAt: timestamp("offered_at"),
+    firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("portal_route_unique").on(t.workspaceId, t.portalKey),
+    index("portal_route_status_idx").on(t.workspaceId, t.status),
+    index("portal_route_driver_idx").on(t.driverId),
+  ],
+);
+
+export type PortalRunStop = {
+  order: number;
+  time: string | null;
+  /** pickup | dropoff | both */
+  kind: string;
+  /** Facility name (a school); empty for a home. */
+  name: string | null;
+  city: string | null;
+  state: string | null;
+};
+export type PortalRunTrip = {
+  number: number | null;
+  state: string | null;
+  serviceLevel: string | null;
+  monitor: boolean;
+  requirements: string[];
+  equipment: string[];
+};
+
+/** A day's run as the portal details it: stops in order with times, and each rider's trip state. */
+export const portalRuns = pgTable(
+  "portal_runs",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    runDate: date("run_date").notNull(),
+    vehicleRunId: integer("vehicle_run_id").notNull(),
+    routeName: text("route_name").notNull(),
+    runState: text("run_state"),
+    miles: numeric("miles", { precision: 8, scale: 1 }),
+    passengers: integer("passengers"),
+    districts: jsonb("districts").$type<string[]>().notNull().default([]),
+    driverCode: text("driver_code"),
+    driverName: text("driver_name"),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    substitute: boolean("substitute").notNull().default(false),
+    plate: text("plate"),
+    stops: jsonb("stops").$type<PortalRunStop[]>().notNull().default([]),
+    riders: jsonb("riders").$type<PortalRunTrip[]>().notNull().default([]),
+    requirements: jsonb("requirements").$type<string[]>().notNull().default([]),
+    equipment: jsonb("equipment").$type<{ name: string; count: number }[]>().notNull().default([]),
+    firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("portal_run_unique").on(t.workspaceId, t.runDate, t.vehicleRunId),
+    index("portal_run_route_idx").on(t.workspaceId, t.runDate, t.routeName),
+    index("portal_run_driver_idx").on(t.driverId, t.runDate),
+  ],
+);
 
 export type PortalSyncResult = {
   parsed: number;

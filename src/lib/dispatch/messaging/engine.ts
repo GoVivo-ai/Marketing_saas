@@ -31,6 +31,7 @@ const TICK_BUDGET_MS = 40_000;
 const LEASE_MS = 2 * MIN;
 /** Older incoming texts are logged but never auto-answered (first run, backlog). */
 const REPLY_MAX_AGE_MS = 10 * MIN;
+const RELAY_MAX_AGE_MS = 30 * MIN;
 
 type Messaging = typeof schema.dispatchMessaging.$inferSelect;
 type NewMessage = typeof schema.dispatchMessages.$inferInsert;
@@ -254,8 +255,10 @@ async function readInbox(ctx: Ctx) {
     }
 
     // Copy to the team chat. Emergencies go any time; the rest in business hours.
-    const urgent = intent === "issue";
-    if (ctx.settings.dispatchChatId && (urgent || inBusinessHours(ctx))) {
+    // Texts read late (the inbox was off, or a backlog) are logged, not acted on.
+    const fresh = ctx.now.getTime() - t.at.getTime() < RELAY_MAX_AGE_MS;
+    const urgent = intent === "issue" && fresh;
+    if (fresh && ctx.settings.dispatchChatId && (urgent || inBusinessHours(ctx))) {
       const who = driver ? driver.name : `Unknown (${t.phone})`;
       const label = intent.replace("_", " ").replace(/^\w/, (c) => c.toUpperCase());
       await plan(ctx, [

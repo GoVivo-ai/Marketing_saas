@@ -6,10 +6,15 @@ import { ingestRunsCsv } from "@/lib/dispatch/ingest";
 
 export const maxDuration = 300;
 
-/** Whose roster the portal belongs to — AlexYah's, until a second provider shows up. */
-const DISPATCH_WORKSPACE_SLUG = process.env.DISPATCH_WORKSPACE_SLUG ?? "alexyah";
+/**
+ * The client workspace whose EverDriven portal the connector reads. Set per
+ * deployment (DISPATCH_WORKSPACE_SLUG); there is no default, so an unset
+ * value fails closed instead of filing runs under the wrong client.
+ */
+const DISPATCH_WORKSPACE_SLUG = process.env.DISPATCH_WORKSPACE_SLUG?.trim() || null;
 
 async function dispatchWorkspaceId(): Promise<string | null> {
+  if (!DISPATCH_WORKSPACE_SLUG) return null;
   const [ws] = await db()
     .select({ id: schema.workspaces.id })
     .from(schema.workspaces)
@@ -71,7 +76,12 @@ export async function POST(req: NextRequest) {
 
   const workspaceId = await dispatchWorkspaceId();
   if (!workspaceId) {
-    return html(`<p>❌ Workspace "${DISPATCH_WORKSPACE_SLUG}" not found.</p>`, 500);
+    return html(
+      DISPATCH_WORKSPACE_SLUG
+        ? `<p>❌ Workspace "${DISPATCH_WORKSPACE_SLUG}" not found.</p>`
+        : "<p>❌ DISPATCH_WORKSPACE_SLUG is not configured.</p>",
+      500,
+    );
   }
   const csvText = await file.text();
   const result = await ingestRunsCsv(workspaceId, csvText);

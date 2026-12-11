@@ -1,5 +1,5 @@
 /**
- * Loads AlexYah's dispatch spreadsheets into Dispatch:
+ * Loads a client's dispatch spreadsheets into Dispatch:
  *   - drivers data.xlsx  → drivers (Active All Areas, Active No routes, Inactive,
  *                          + Emergency Contacts, Vest & Stickers)
  *   - Ride Covers.xlsx   → driver_covers (COVERS) and timeline events
@@ -11,9 +11,9 @@
  * logged in the app records who created it)
  * is replaced, never duplicated. Hand-entered data is never touched.
  *
- * Run: npx tsx scripts/import-dispatch-roster.ts --workspace alexyah \
+ * Run: npx tsx scripts/import-dispatch-roster.ts --workspace <client-slug> \
  *        --drivers "drivers data.xlsx" --covers "Ride Covers.xlsx" \
- *        [--interactions "Alexyah's Interactions.csv"] [--dry-run]
+ *        [--interactions "Interactions.csv"] [--dry-run]
  */
 import fs from "node:fs";
 import ExcelJS from "exceljs";
@@ -88,7 +88,8 @@ const pick = (r: Record<string, Cell>, ...keys: string[]) => {
 // ─── main ─────────────────────────────────────────────────────────────────
 
 async function main() {
-  const slug = arg("workspace") ?? "alexyah";
+  const slug = arg("workspace");
+  if (!slug) throw new Error("--workspace <client workspace slug> is required");
   const driversPath = arg("drivers");
   const coversPath = arg("covers");
   const interactionsPath = arg("interactions");

@@ -896,7 +896,7 @@ export const rcExtensions = pgTable(
 // ─────────────────────────────────────────────────────────────────────────
 
 /**
- * A driver on a client's roster (today: AlexYah's EverDriven drivers). The
+ * A driver on a client's roster (e.g. a transport client's EverDriven drivers). The
  * MDD is EverDriven's driver number and the key every other source uses
  * (trip CSV, covers, compliance). `leadId` links back to the lead Vivo
  * prospected, so a driver's story starts at the ad that found them.

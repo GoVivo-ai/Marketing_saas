@@ -37,15 +37,14 @@ export function runOut(r: PortalRun, driverMdd?: string | null) {
     driver: r.driverCode || r.driverName
       ? { portalDriverId: r.driverCode, mdd: driverMdd ?? null, name: r.driverName, substitute: r.substitute, plate: r.plate }
       : null,
-    stops: r.stops.map((s) => ({ order: s.order, time: s.time, kind: s.kind, place: s.name, home: !s.name, city: s.city, state: s.state })),
-    riders: r.riders.map((t) => ({
-      trip: t.number,
-      state: t.state,
-      serviceLevel: t.serviceLevel,
-      monitor: t.monitor,
-      requirements: t.requirements,
-      equipment: t.equipment,
-    })),
+    // A home stop says only that it's a home and when; never where.
+    stops: r.stops.map((s) =>
+      s.name
+        ? { order: s.order, time: s.time, kind: s.kind, place: s.name, home: false, city: s.city, state: s.state }
+        : { order: s.order, time: s.time, kind: s.kind, place: null, home: true, city: null, state: null },
+    ),
+    // Each rider's trip status only; their needs are summed up in the run's requirements/equipment.
+    riders: r.riders.map((t) => ({ trip: t.number, state: t.state })),
     requirements: r.requirements,
     equipment: r.equipment,
     updatedAt: r.lastSeenAt.toISOString(),

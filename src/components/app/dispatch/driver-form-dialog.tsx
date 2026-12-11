@@ -138,6 +138,7 @@ export function DriverFormDialog({
                 <option value="unknown">Not checked</option>
                 <option value="eligible">Eligible</option>
                 <option value="not_eligible">Not eligible</option>
+                <option value="not_on_portal">Not on EverDriven</option>
               </select>
             </label>
             <label className={`${field} sm:col-span-2`}>

@@ -253,7 +253,7 @@ export async function buildExportTable(
           mdd: d.mdd ?? "",
           name: d.name,
           status: d.status === "active" && !d.hasRoutes ? "active (no routes)" : d.status,
-          eligibility: d.eligibility.replace("_", " "),
+          eligibility: d.eligibility.replaceAll("_", " "),
           area: d.area ?? "",
           state: d.state ?? "",
           language: d.language ?? "",

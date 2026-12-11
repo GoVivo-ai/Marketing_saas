@@ -67,7 +67,10 @@ export default async function DispatchApiPage() {
               and send it as a bearer token. Every call names the workspace; this one is <code className="text-foreground">{active.slug}</code>.
             </p>
             <pre className="overflow-x-auto rounded-lg bg-muted/60 p-3 text-[11px] text-foreground">{curl}</pre>
-            <p>Read-only. 120 requests a minute per key. Answers are JSON with the records in <code>data</code>.</p>
+            <p>
+              Read-only, and only for platform admins and the client&apos;s own admins: it returns drivers&apos; contact details. Personal keys only;
+              tokens from connected AI apps are refused. 120 requests a minute per key.
+            </p>
             <p>
               The full contract as OpenAPI:{" "}
               <a href="/api/v1/dispatch/openapi.json" className="text-foreground underline underline-offset-2">
@@ -85,7 +88,7 @@ export default async function DispatchApiPage() {
               The portal connector reads EverDriven with the provider&apos;s own session: runs every 15 minutes, offers every 30, drivers every 3 hours and
               routes every 6, inside the schedule window. Each record says when it was last seen.
             </p>
-            <p>Riders&apos; names, contacts, home addresses and stop notes are never read or stored; a home stop only says it&apos;s a home and its city.</p>
+            <p>Riders&apos; names, contacts, home addresses and stop notes are never read or stored. Through the API a home stop says only that it&apos;s a home and its time, and riders carry only their trip status.</p>
           </CardContent>
         </Card>
       </div>

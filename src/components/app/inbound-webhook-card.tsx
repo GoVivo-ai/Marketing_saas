@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import { formatDistanceToNow } from "date-fns";
-import { Webhook, RefreshCw, Trash2, Loader2, Hash } from "lucide-react";
+import { Webhook, RefreshCw, Trash2, Loader2, Hash, ChevronRight } from "lucide-react";
 import {
   generateInboundWebhook,
   saveInboundSlack,
@@ -11,15 +11,8 @@ import {
 } from "@/lib/actions/inbound-webhooks";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { CopySecret } from "@/components/app/copy-secret";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { IntegrationHeader, SettingsRow, StatusPill } from "@/components/app/settings/settings-ui";
 
 const initial: InboundWebhookState = {};
 
@@ -47,38 +40,55 @@ export function InboundWebhookCard({
   const [gen, generate, generating] = useActionState(generateInboundWebhook, initial);
   const [slack, saveSlack, savingSlack] = useActionState(saveInboundSlack, initial);
 
+  const received =
+    receivedCount === 0
+      ? "Nothing received yet"
+      : `${receivedCount} received${
+          lastReceivedAt
+            ? ` · last ${formatDistanceToNow(new Date(lastReceivedAt), { addSuffix: true })}`
+            : ""
+        }`;
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Webhook className="h-4 w-4 text-primary" />
-          Incoming leads webhook · {workspaceName}
-        </CardTitle>
-        <CardDescription>
-          A URL that turns anything posted to it into a lead for {workspaceName}:
-          a website form, a hiring portal, Zapier. Generate it, copy it, paste
-          it in the tool that sends the leads. Each new lead lands in the first
-          pipeline stage and can be announced in Slack.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        {url ? (
-          <div className="space-y-3 rounded-lg border p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">Webhook URL</p>
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Hash className="h-3.5 w-3.5" />
-                {receivedCount === 0
-                  ? "Nothing received yet"
-                  : `${receivedCount} received${
-                      lastReceivedAt
-                        ? ` · last ${formatDistanceToNow(new Date(lastReceivedAt), { addSuffix: true })}`
-                        : ""
-                    }`}
-              </div>
-            </div>
-            <CopySecret value={url} label="Webhook URL" className="w-full max-w-xl" />
-            <div className="flex flex-wrap items-center gap-2">
+    <>
+      <IntegrationHeader
+        icon={Webhook}
+        name="Incoming leads webhook"
+        status={
+          url ? <StatusPill tone="ok">Active</StatusPill> : <StatusPill tone="off">Not set up</StatusPill>
+        }
+        description={`Anything posted to this URL becomes a lead for ${workspaceName}: a website form, a hiring portal, Zapier. New leads land in the first pipeline stage.`}
+        action={
+          url ? undefined : (
+            <form action={generate}>
+              <input type="hidden" name="workspaceId" value={workspaceId} />
+              <Button type="submit" size="sm" disabled={generating}>
+                {generating ? (
+                  <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Webhook className="mr-1 h-3.5 w-3.5" />
+                )}
+                Generate URL
+              </Button>
+            </form>
+          )
+        }
+      />
+      {!url && gen.error && <p className="px-5 py-3 text-sm text-destructive">{gen.error}</p>}
+
+      {url && (
+        <SettingsRow
+          label="Webhook URL"
+          description={
+            <span className="inline-flex items-center gap-1">
+              <Hash className="h-3 w-3" />
+              {received}
+            </span>
+          }
+        >
+          <div className="space-y-2.5">
+            <CopySecret value={url} label="Webhook URL" className="w-full" />
+            <div className="flex flex-wrap items-center gap-1.5">
               <form action={generate}>
                 <input type="hidden" name="workspaceId" value={workspaceId} />
                 <Button type="submit" variant="outline" size="sm" disabled={generating}>
@@ -92,58 +102,43 @@ export function InboundWebhookCard({
               </form>
               <form action={deleteInboundWebhook}>
                 <input type="hidden" name="workspaceId" value={workspaceId} />
-                <Button type="submit" variant="ghost" size="sm" className="text-destructive">
+                <Button type="submit" variant="ghost" size="sm" className="text-destructive hover:text-destructive">
                   <Trash2 className="mr-1 h-3.5 w-3.5" />
                   Remove
                 </Button>
               </form>
-              <span className="text-xs text-muted-foreground">
-                Regenerating or removing stops the old URL immediately.
-              </span>
             </div>
+            <p className="text-xs text-muted-foreground">
+              Regenerating or removing stops the old URL immediately.
+            </p>
             {gen.error && <p className="text-sm text-destructive">{gen.error}</p>}
             {gen.success && <p className="text-sm text-success">{gen.success}</p>}
           </div>
-        ) : (
-          <form action={generate} className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
-            <input type="hidden" name="workspaceId" value={workspaceId} />
-            <div className="min-w-44 flex-1">
-              <p className="text-sm font-medium">Webhook URL</p>
-              <Badge variant="secondary" className="mt-1">Not generated</Badge>
-            </div>
-            <Button type="submit" size="sm" disabled={generating}>
-              {generating ? (
-                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Webhook className="mr-1 h-3.5 w-3.5" />
-              )}
-              Generate URL
-            </Button>
-            {gen.error && <p className="w-full text-sm text-destructive">{gen.error}</p>}
-          </form>
-        )}
+        </SettingsRow>
+      )}
 
-        {url && (
-          <form action={saveSlack} className="space-y-2 rounded-lg border p-4">
-            <input type="hidden" name="workspaceId" value={workspaceId} />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm font-medium">Slack notifications</p>
+      {url && (
+        <SettingsRow
+          label={
+            <span className="flex items-center gap-2">
+              Slack notifications
               {slackWebhookUrl ? (
-                <Badge variant="secondary">On</Badge>
+                <StatusPill tone="ok">On</StatusPill>
               ) : (
-                <Badge variant="outline">Off</Badge>
+                <StatusPill tone="off">Off</StatusPill>
               )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              In Slack: Apps → Incoming Webhooks → pick the channel → copy the
-              URL here. Leave empty to turn notifications off.
-            </p>
+            </span>
+          }
+          description="In Slack: Apps → Incoming Webhooks → pick the channel → paste the URL. Leave it empty to turn notifications off."
+        >
+          <form action={saveSlack} className="space-y-2">
+            <input type="hidden" name="workspaceId" value={workspaceId} />
             <div className="flex flex-wrap items-center gap-2">
               <Input
                 name="slackWebhookUrl"
                 defaultValue={slackWebhookUrl ?? ""}
                 placeholder="https://hooks.slack.com/services/…"
-                className="max-w-xl flex-1 font-mono text-xs"
+                className="min-w-0 flex-1 basis-60 font-mono text-xs"
               />
               <Button type="submit" size="sm" variant="outline" disabled={savingSlack}>
                 {savingSlack && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
@@ -153,31 +148,34 @@ export function InboundWebhookCard({
             {slack.error && <p className="text-sm text-destructive">{slack.error}</p>}
             {slack.success && <p className="text-sm text-success">{slack.success}</p>}
           </form>
-        )}
+        </SettingsRow>
+      )}
 
-        <details className="rounded-lg border p-4 text-sm">
-          <summary className="cursor-pointer font-medium">What to send</summary>
-          <div className="mt-3 space-y-2 text-muted-foreground">
-            <p>
-              POST a JSON object. These fields fill the lead: <code>first_name</code>,{" "}
-              <code>last_name</code> (or <code>name</code>), <code>email</code>,{" "}
-              <code>phone</code>, <code>city</code>, <code>state</code>, and{" "}
-              <code>id</code> to avoid duplicates on retries. Any other field is
-              kept as a form answer on the lead — links (a resume, a LinkedIn
-              profile) become clickable.
-            </p>
-            <p>
-              An envelope <code>{"{ \"event\": \"application.created\", \"data\": { … } }"}</code>{" "}
-              works too; other events are acknowledged and ignored.
-            </p>
-            <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs text-foreground">
+      <details className="group px-5 py-3.5 text-sm">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium text-muted-foreground transition-colors duration-150 select-none hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="h-4 w-4 transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-open:rotate-90" />
+          What to send
+        </summary>
+        <div className="mt-3 space-y-2 pl-5.5 text-muted-foreground">
+          <p>
+            POST a JSON object. These fields fill the lead: <code>first_name</code>,{" "}
+            <code>last_name</code> (or <code>name</code>), <code>email</code>,{" "}
+            <code>phone</code>, <code>city</code>, <code>state</code>, and{" "}
+            <code>id</code> to avoid duplicates on retries. Any other field is
+            kept as a form answer on the lead — links (a resume, a LinkedIn
+            profile) become clickable.
+          </p>
+          <p>
+            An envelope <code>{"{ \"event\": \"application.created\", \"data\": { … } }"}</code>{" "}
+            works too; other events are acknowledged and ignored.
+          </p>
+          <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs text-foreground">
 {`curl -X POST ${url ?? "<webhook url>"} \\
   -H "Content-Type: application/json" \\
   -d '{"id":"123","first_name":"Ana","last_name":"Ruiz","email":"ana@example.com","phone":"+13055550100","role":"Sales Representative"}'`}
-            </pre>
-          </div>
-        </details>
-      </CardContent>
-    </Card>
+          </pre>
+        </div>
+      </details>
+    </>
   );
 }

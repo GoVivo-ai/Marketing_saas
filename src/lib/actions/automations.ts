@@ -61,6 +61,7 @@ export async function saveScoreAutomation(
     });
 
   revalidatePath("/settings/general");
+  revalidatePath("/settings/workspace");
   revalidatePath("/leads/queue");
   return { success: enabled ? "Automation saved and active." : "Automation saved (disabled)." };
 }

@@ -1,10 +1,8 @@
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
 import { getWorkspaceContext } from "@/lib/data";
 import { canManageMessageTemplates } from "@/lib/permissions";
 import { listAllMessageTemplates } from "@/lib/actions/message-templates";
 import { MessageTemplatesManager } from "@/components/app/message-templates-manager";
-import { Button } from "@/components/ui/button";
+import { SettingsPageHeader } from "@/components/app/settings/settings-ui";
 
 export const dynamic = "force-dynamic";
 
@@ -15,35 +13,22 @@ export default async function TemplatesSettingsPage() {
 
   if (!active || !canManage) {
     return (
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Message templates</h1>
-        <p className="text-sm text-muted-foreground">
-          Only supervisors, admins and Vivo agents can edit the workspace&apos;s templates.
-          Agents pick them from the SMS and Email composers.
-        </p>
-      </div>
+      <SettingsPageHeader
+        title="Message templates"
+        description="Only supervisors, admins and Vivo agents can edit the workspace's templates. Agents pick them from the SMS and Email composers."
+      />
     );
   }
 
   const templates = await listAllMessageTemplates(active.id);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Message templates</h1>
-          <p className="text-sm text-muted-foreground">
-            SMS and email texts for {active.name}. Agents pick one in the Contact
-            Queue or on a lead; placeholders fill in with the lead&apos;s city and
-            the agent&apos;s own name and number.
-          </p>
-        </div>
-        <Button variant="ghost" size="sm" render={<Link href="/settings/general" />}>
-          <ArrowLeft className="mr-1 h-3.5 w-3.5" />
-          Settings
-        </Button>
-      </div>
+    <>
+      <SettingsPageHeader
+        title="Message templates"
+        description={`SMS and email texts for ${active.name}. Agents pick one in the Contact Queue or on a lead; placeholders fill in with the lead's city and the agent's own name and number.`}
+      />
       <MessageTemplatesManager workspaceId={active.id} templates={templates} />
-    </div>
+    </>
   );
 }

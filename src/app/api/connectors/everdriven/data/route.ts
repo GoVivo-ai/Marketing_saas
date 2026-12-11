@@ -12,6 +12,7 @@ export const maxDuration = 120;
 export async function POST(req: NextRequest) {
   const conn = await connectionFromRequest(req);
   if (!conn) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (!conn.enabled) return NextResponse.json({ error: "This connection is turned off in Martech." }, { status: 403 });
   const body = (await req.json().catch(() => null)) as { dataset?: string; items?: unknown; error?: unknown } | null;
   if (!body || !DATASET_NAMES.includes(body.dataset as Dataset)) {
     return NextResponse.json({ error: `dataset must be one of: ${DATASET_NAMES.join(", ")}` }, { status: 400 });
@@ -22,6 +23,6 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[connector/data] ${body.dataset} failed:`, message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: "Martech couldn't save this dataset; it's in the server logs." }, { status: 500 });
   }
 }

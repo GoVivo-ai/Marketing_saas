@@ -11,6 +11,7 @@ export const maxDuration = 300;
 export async function POST(req: NextRequest) {
   const conn = await connectionFromRequest(req);
   if (!conn) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (!conn.enabled) return NextResponse.json({ error: "This connection is turned off in Martech." }, { status: 403 });
 
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");

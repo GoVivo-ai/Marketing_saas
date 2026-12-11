@@ -927,7 +927,7 @@ export const drivers = pgTable(
     hasRoutes: boolean("has_routes").notNull().default(true),
     /** es | en — the language every message to them goes out in. */
     language: text("language"),
-    /** EverDriven/Contractor Compliance: eligible | not_eligible | unknown */
+    /** EverDriven/Contractor Compliance: eligible | not_eligible | not_on_portal (MDD not on the provider's list) | unknown */
     eligibility: text("eligibility").notNull().default("unknown"),
     eligibilityNote: text("eligibility_note"),
     eligibilityCheckedAt: timestamp("eligibility_checked_at"),

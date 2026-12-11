@@ -13,7 +13,7 @@ export type ActionResult = { ok: true; id?: string } | { ok: false; message: str
 
 const NOTE_KINDS = new Set(["note", "call", "declined", "incident", "compliance", "status"]);
 const DRIVER_STATUSES = new Set(["onboarding", "active", "on_hold", "inactive"]);
-const ELIGIBILITY = new Set(["eligible", "not_eligible", "unknown"]);
+const ELIGIBILITY = new Set(["eligible", "not_eligible", "not_on_portal", "unknown"]);
 const COVER_STATUSES = new Set(["open", "covered", "uncovered"]);
 
 const str = (v: FormDataEntryValue | null | undefined) => {

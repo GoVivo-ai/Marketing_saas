@@ -26,3 +26,9 @@ export function rateLimit(key: string, max: number, windowMs: number): boolean {
   bucket.count++;
   return bucket.count <= max;
 }
+
+/** True when the key has used up its budget in the current window. Doesn't count as a call. */
+export function isRateLimited(key: string, max: number): boolean {
+  const bucket = buckets.get(key);
+  return !!bucket && Date.now() < bucket.resetAt && bucket.count >= max;
+}

@@ -1,0 +1,361 @@
+"""EverDriven schedule connector for Martech.
+
+Downloads the "all runs" CSV from the EverDriven Service Provider portal and
+hands it to Martech. Martech owns everything else: WHEN to download (each
+client's schedule and window live in Martech → Dispatch → Portal connector),
+the history, the alerts. This worker only fetches the file when told to.
+
+Why a worker at all: EverDriven has no provider API, and its login (Microsoft
+Azure AD B2C) rejects datacenter IPs, so the fetch has to run from a machine
+on a residential/office connection. It runs in Docker on a Vivo-controlled
+host — never on an employee's computer.
+
+How it talks to Martech (token in `Authorization: Bearer`, which also says
+which client this connector feeds):
+    POST /api/connectors/everdriven/poll    every ~20 s: heartbeat + "anything to do?"
+    POST /api/connectors/everdriven/runs    the CSV for the job it was given
+    POST /api/connectors/everdriven/report  why a job couldn't be done
+
+Session: a PERSISTENT browser profile. A person signs in once through a
+remote view of the browser (`login` mode); downloads reuse that session. The
+worker never stores or types the EverDriven password.
+
+Modes:
+    python sync.py login   # headed browser on the virtual display; a person signs
+                           # in through noVNC. Saves the session once the schedule
+                           # table is visible. (Stop the agent container first.)
+    python sync.py agent   # default: poll Martech and run the downloads it asks for
+    python sync.py once    # one download + upload right now, then exit (testing)
+    python sync.py fetch   # internal: download only (used by agent/once in a subprocess)
+
+Config (environment):
+    MARTECH_URL          e.g. https://platform.govivo.ai
+    CONNECTOR_TOKEN      from Martech → Dispatch → Portal connector
+    DATA_DIR             default /data (profile, status.json, last_runs.csv)
+    FETCH_MAX_SECONDS    default 360 (a stuck browser is killed after this)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+from zoneinfo import ZoneInfo
+
+SCHEDULE_URL = "https://sp.everdriven.com/schedule"
+DOWNLOAD_RE = re.compile(r"Download all runs as", re.I)
+PT = ZoneInfo("America/Los_Angeles")
+
+DATA_DIR = pathlib.Path(os.environ.get("DATA_DIR", "/data"))
+PROFILE_DIR = DATA_DIR / "profile"
+STATUS_FILE = DATA_DIR / "status.json"
+
+EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
+VERSION = "2.0.0"
+LAST_CSV = DATA_DIR / "last_runs.csv"
+
+
+def log(msg: str) -> None:
+    print(f"[{dt.datetime.now(PT):%Y-%m-%d %H:%M:%S %Z}] {msg}", flush=True)
+
+
+def write_status(**fields) -> None:
+    """Small JSON file the host (and later Martech) can read to see health."""
+    try:
+        current = json.loads(STATUS_FILE.read_text()) if STATUS_FILE.exists() else {}
+    except Exception:
+        current = {}
+    current.update(fields)
+    current["updated_at"] = dt.datetime.now(PT).isoformat()
+    STATUS_FILE.write_text(json.dumps(current, indent=2))
+
+
+def clear_singleton_locks() -> None:
+    """A killed run can leave Chromium's profile locks behind; the next launch
+    would refuse the profile without this."""
+    for name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+        try:
+            (PROFILE_DIR / name).unlink()
+        except FileNotFoundError:
+            pass
+
+
+def launch(p, headless: bool):
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    clear_singleton_locks()
+    return p.chromium.launch_persistent_context(
+        str(PROFILE_DIR),
+        headless=headless,
+        accept_downloads=True,
+        viewport={"width": 1600, "height": 900},
+        args=["--window-size=1600,900", "--disable-dev-shm-usage"],
+    )
+
+
+def on_schedule(page) -> bool:
+    try:
+        return (page.locator('input[placeholder*="Driver MDD"]').count() > 0
+                or page.get_by_role("button", name=DOWNLOAD_RE).count() > 0)
+    except Exception:
+        return False
+
+
+# ── login ────────────────────────────────────────────────────────────────────
+def run_login() -> int:
+    from playwright.sync_api import sync_playwright
+
+    wait_minutes = int(os.environ.get("LOGIN_WAIT_MINUTES", "20"))
+    with sync_playwright() as p:
+        ctx = launch(p, headless=False)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(SCHEDULE_URL)
+        log(f"Browser open on the virtual display. Sign in through noVNC within {wait_minutes} min.")
+        log("Tick 'Stay signed in' if Microsoft offers it. The session is saved once the schedule shows.")
+        deadline = time.time() + wait_minutes * 60
+        ok = False
+        while time.time() < deadline:
+            if on_schedule(page):
+                ok = True
+                break
+            page.wait_for_timeout(3000)
+        if ok:
+            # Give the portal a moment to persist its tokens before closing.
+            page.wait_for_timeout(8000)
+            log("Schedule visible: session saved.")
+            write_status(session="ok", last_login=dt.datetime.now(PT).isoformat())
+        else:
+            log("Timed out waiting for the schedule; nothing saved as signed in.")
+        ctx.close()
+    return EXIT_OK if ok else EXIT_NEEDS_LOGIN
+
+
+# ── one fetch ────────────────────────────────────────────────────────────────
+def fetch_csv() -> tuple[int, bytes]:
+    from playwright.sync_api import sync_playwright
+
+    data = b""
+    with sync_playwright() as p:
+        ctx = launch(p, headless=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.set_default_timeout(30000)
+        try:
+            page.goto(SCHEDULE_URL, wait_until="domcontentloaded", timeout=60000)
+
+            # The portal may bounce through B2C redirects while it silently
+            # refreshes the session. Wait for the schedule, or a real sign-in form.
+            signed_in = needs_login = False
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                if on_schedule(page):
+                    signed_in = True
+                    break
+                url = (page.url or "").lower()
+                on_ms = "b2clogin.com" in url or "login.microsoftonline" in url
+                if on_ms:
+                    # "Pick an account" screen: choose the saved tile (no password involved).
+                    try:
+                        tiles = page.locator('#tilesHolder [role="button"], div.table[role="button"], '
+                                             'div.tile, [data-test-id="accountTile"]')
+                        for i in range(tiles.count()):
+                            t = tiles.nth(i)
+                            txt = (t.inner_text(timeout=1000) or "").lower()
+                            if "another account" not in txt and "use another" not in txt:
+                                log("Account picker shown; selecting the saved account.")
+                                t.click(timeout=3000)
+                                page.wait_for_timeout(3000)
+                                break
+                        else:
+                            pass
+                    except Exception:
+                        pass
+                    try:
+                        if page.locator('input[type="password"], #password').count() > 0:
+                            needs_login = True
+                            break
+                    except Exception:
+                        pass
+                page.wait_for_timeout(2000)
+
+            if not signed_in:
+                try:
+                    page.screenshot(path=str(DATA_DIR / "debug_last.png"), full_page=True)
+                except Exception:
+                    pass
+                if needs_login:
+                    log("Session expired: the portal is asking for a sign-in. Run login mode.")
+                    return EXIT_NEEDS_LOGIN, b""
+                log(f"Schedule did not load in time (url={page.url!r}).")
+                return EXIT_NOT_LOADED, b""
+
+            dl = page.locator('button[aria-label*="Download all runs" i], button:has-text("Download all runs")')
+            end = time.time() + 75
+            while time.time() < end and dl.count() == 0:
+                page.wait_for_timeout(1500)
+            if dl.count() == 0:
+                page.screenshot(path=str(DATA_DIR / "debug_last.png"), full_page=True)
+                log("No 'Download all runs' button (likely no runs today).")
+                return EXIT_NO_RUNS, b""
+
+            # Select every status so cancelled/no-show trips come along too. The
+            # current portal already exports every status by default and has no
+            # such filter button, so only touch it when it exists.
+            status_btn = page.get_by_role("button", name="Status", exact=True)
+            try:
+                if status_btn.count() == 0:
+                    raise LookupError("no Status filter on this portal version")
+                status_btn.first.click(timeout=15000)
+                page.wait_for_timeout(700)
+                page.get_by_text("Select All", exact=True).first.click(timeout=8000)
+                page.wait_for_timeout(400)
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(800)
+            except LookupError:
+                pass
+            except Exception as exc:  # noqa: BLE001
+                log(f"WARN: could not select all statuses ({exc}); continuing.")
+
+            with page.expect_download(timeout=60000) as d:
+                dl.first.click(timeout=20000)
+            path = DATA_DIR / "last_runs.csv"
+            d.value.save_as(str(path))
+            data = path.read_bytes()
+            log(f"Downloaded {len(data)} bytes from EverDriven.")
+        finally:
+            ctx.close()
+    return EXIT_OK, data
+
+
+# ── talking to Martech ───────────────────────────────────────────────────────
+def _config() -> tuple[str, str] | None:
+    url = os.environ.get("MARTECH_URL", "").rstrip("/")
+    token = os.environ.get("CONNECTOR_TOKEN", "").strip()
+    if not url or not token:
+        log("ERROR: MARTECH_URL and CONNECTOR_TOKEN are required.")
+        return None
+    return url, token
+
+
+def api(path: str, timeout: int = 30, **kw):
+    import requests
+
+    url, token = _config()  # type: ignore[misc]
+    return requests.post(f"{url}/api/connectors/everdriven/{path}",
+                         headers={"Authorization": f"Bearer {token}"}, timeout=timeout, **kw)
+
+
+# What each download outcome means to Martech: (agent state, message).
+FAILURES = {
+    EXIT_NEEDS_LOGIN: ("login_required", "The portal asked for a sign-in: the saved session expired."),
+    EXIT_NOT_LOADED: ("error", "The portal's schedule page didn't load in time."),
+    EXIT_NO_RUNS: ("ok", "The portal lists no runs for today."),
+    EXIT_EMPTY: ("error", "The portal returned an empty file."),
+}
+
+
+def download() -> int:
+    """Runs `fetch` in its own process so a stuck browser is killed, not the agent."""
+    max_run = int(os.environ.get("FETCH_MAX_SECONDS", "360"))
+    try:
+        return subprocess.run([sys.executable, __file__, "fetch"], timeout=max_run, check=False).returncode
+    except subprocess.TimeoutExpired:
+        log(f"Download exceeded {max_run}s and was killed.")
+        return EXIT_NOT_LOADED
+
+
+def deliver(sync_id: str | None) -> tuple[str, str | None]:
+    """Uploads last_runs.csv for the job. Returns the agent state to report next."""
+    data = LAST_CSV.read_bytes() if LAST_CSV.exists() else b""
+    try:
+        resp = api("runs", timeout=300, data={"syncId": sync_id or ""},
+                   files={"file": ("runs.csv", data, "text/csv")})
+    except Exception as exc:  # network: Martech will time the job out
+        log(f"Upload failed: {exc}")
+        return "error", f"Upload to Martech failed: {exc}"
+    if resp.status_code == 200:
+        log(f"Delivered: {resp.json().get('result')}")
+        return "ok", None
+    log(f"Upload HTTP {resp.status_code}: {resp.text[:200]}")
+    return "error", f"Martech answered HTTP {resp.status_code}"
+
+
+def run_job(sync_id: str | None) -> tuple[str, str | None]:
+    code = download()
+    now = dt.datetime.now(PT).isoformat()
+    if code == EXIT_OK:
+        state, error = deliver(sync_id)
+        if state == "ok":
+            write_status(session="ok", last_success=now, last_result="ok", consecutive_failures=0)
+        else:
+            write_status(last_attempt=now, last_result="upload_failed")
+        return state, error
+    state, error = FAILURES.get(code, ("error", f"Download failed (exit {code})."))
+    try:
+        api("report", json={"syncId": sync_id, "state": state, "error": error})
+    except Exception as exc:
+        log(f"Couldn't report the failure: {exc}")
+    write_status(last_attempt=now, last_result=state,
+                 **({"session": "expired"} if code == EXIT_NEEDS_LOGIN else {}))
+    return state, (None if state == "ok" else error)
+
+
+def run_once() -> int:
+    if not _config():
+        return EXIT_CONFIG
+    state, _ = run_job(None)
+    return EXIT_OK if state == "ok" else EXIT_UPLOAD
+
+
+def run_fetch() -> int:
+    code, data = fetch_csv()
+    if code == EXIT_OK and len(data) < 20:
+        log("Downloaded file looks empty.")
+        return EXIT_EMPTY
+    return code
+
+
+# ── agent ────────────────────────────────────────────────────────────────────
+def run_agent() -> int:
+    if not _config():
+        return EXIT_CONFIG
+    log(f"Agent v{VERSION} started; Martech decides when to download.")
+    state, error = "ok", None
+    pause = 20
+    while True:
+        try:
+            resp = api("poll", timeout=20, json={"state": state, "error": error, "version": VERSION})
+            if resp.status_code == 401:
+                log("Martech rejected the token (replaced or revoked?). Retrying in 5 min.")
+                time.sleep(300)
+                continue
+            body = resp.json()
+            pause = int(body.get("pollSeconds") or 20)
+            job = body.get("job")
+        except Exception as exc:
+            log(f"Can't reach Martech: {exc}")
+            time.sleep(60)
+            continue
+        if job:
+            log(f"Job {job.get('id')} ({job.get('trigger')}): downloading.")
+            state, error = run_job(job.get("id"))
+            continue  # poll right away: reports the new state, maybe a queued refresh
+        time.sleep(pause)
+
+
+def main() -> int:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    mode = sys.argv[1].lower() if len(sys.argv) > 1 else "agent"
+    if mode == "login":
+        return run_login()
+    if mode == "once":
+        return run_once()
+    if mode == "fetch":
+        return run_fetch()
+    return run_agent()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

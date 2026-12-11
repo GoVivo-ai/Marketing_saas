@@ -6,14 +6,7 @@ import { toast } from "sonner";
 import { Phone, Plug, Unplug } from "lucide-react";
 import { disconnectDialpad } from "@/lib/actions/dialpad";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { IntegrationHeader, StatusPill } from "@/components/app/settings/settings-ui";
 
 const MESSAGES: Record<string, { type: "success" | "error" | "info"; text: string }> = {
   connected: { type: "success", text: "Dialpad connected." },
@@ -44,52 +37,45 @@ export function DialpadConnectCard({
   }, [params]);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Phone className="h-4 w-4 text-primary" />
-          Dialpad
-        </CardTitle>
-        <CardDescription>
-          Connect your own Dialpad account to call and text leads directly from
-          the platform. Calls ring your Dialpad app or phone first, then dial the
-          lead.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {connected ? (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
-            <div className="min-w-44">
-              <p className="text-sm font-medium">Connected</p>
-              {fromNumber ? (
-                <Badge variant="secondary" className="mt-1">
-                  {fromNumber}
-                </Badge>
-              ) : (
-                <Badge variant="destructive" className="mt-1">
-                  No number found
-                </Badge>
-              )}
-            </div>
-            <form action={disconnectDialpad} className="flex-1">
-              <Button variant="ghost" size="sm" type="submit">
-                <Unplug className="mr-1 h-3.5 w-3.5" />
-                Disconnect
-              </Button>
-            </form>
-          </div>
+    <IntegrationHeader
+      icon={Phone}
+      name="Dialpad"
+      status={
+        connected ? (
+          fromNumber ? (
+            <StatusPill tone="ok">Connected</StatusPill>
+          ) : (
+            <StatusPill tone="warn">No number found</StatusPill>
+          )
         ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
-            <p className="text-sm text-muted-foreground">
-              Not connected. You&apos;ll be redirected to Dialpad to sign in.
-            </p>
-            <Button size="sm" render={<a href="/api/dialpad/start" />}>
-              <Plug className="mr-1 h-3.5 w-3.5" />
-              Connect Dialpad
+          <StatusPill tone="off">Not connected</StatusPill>
+        )
+      }
+      description={
+        connected && fromNumber ? (
+          <>
+            Calls and texts go out from{" "}
+            <span className="font-medium text-foreground">{fromNumber}</span>.
+          </>
+        ) : (
+          "An alternative to RingCentral: calls ring your Dialpad app or phone first, then dial the lead."
+        )
+      }
+      action={
+        connected ? (
+          <form action={disconnectDialpad}>
+            <Button variant="ghost" size="sm" type="submit" className="text-muted-foreground">
+              <Unplug className="mr-1 h-3.5 w-3.5" />
+              Disconnect
             </Button>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+          </form>
+        ) : (
+          <Button size="sm" variant="outline" render={<a href="/api/dialpad/start" />}>
+            <Plug className="mr-1 h-3.5 w-3.5" />
+            Connect
+          </Button>
+        )
+      }
+    />
   );
 }

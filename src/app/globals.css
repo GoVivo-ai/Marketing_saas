@@ -257,3 +257,16 @@
     animation: none;
   }
 }
+/* Sidebar menu scroll: a slim thumb in the rail's own colors instead of the
+   browser's white gutter on the navy panel. Visible while scrolling or on
+   hover, faint otherwise. */
+.rail-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--sidebar-foreground) 14%, transparent) transparent;
+  scrollbar-gutter: stable;
+  transition: scrollbar-color 0.2s ease;
+}
+.rail-scroll:hover,
+.rail-scroll:focus-within {
+  scrollbar-color: color-mix(in oklab, var(--sidebar-foreground) 32%, transparent) transparent;
+}

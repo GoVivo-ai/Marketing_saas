@@ -1,20 +1,21 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { ingestScheduleCsv } from "@/lib/dispatch-schedule";
+import { eq } from "drizzle-orm";
+import { db, schema } from "@/lib/db";
+import { ingestRunsCsv } from "@/lib/dispatch/ingest";
+import { relayToBot } from "@/lib/dispatch/connector";
 
 export const maxDuration = 300;
 
-const ALEXYAH_WS = "3013ca8e-e48e-40d8-b707-8a1987bccc63";
-
 /**
- * Drop-in replacement for the dispatch bot's /upload-schedule: the office
- * PC's everdriven-sync script POSTs the "all runs" CSV here (same multipart
- * contract — `password` + `file`), the platform ingests it WITH history and,
- * when BOT_UPLOAD_URL is set, forwards the identical upload to the bot so
- * its Google Sheet and SMS reminders keep working untouched.
+ * LEGACY uploader endpoint, kept only until the office PC's script is
+ * retired. The supported way in is the token-authenticated connector API
+ * (/api/connectors/everdriven/*), configured per client in Dispatch →
+ * Connector. Contract unchanged: multipart `password` + `file`.
  *
- * Switching the PC over is just: UPLOAD_URL=https://<platform-domain>
- * (password stays the same — set DISPATCH_UPLOAD_PASSWORD to match).
+ * Order matters: the reminder bot is relayed first, so its SMS keep working
+ * whatever happens to the ingest. The ingest only runs when the deployment
+ * names the client workspace (DISPATCH_WORKSPACE_SLUG).
  */
 
 function passwordOk(given: string): boolean {
@@ -49,43 +50,28 @@ export async function POST(req: NextRequest) {
   const form = await req.formData();
   const password = String(form.get("password") ?? "");
   const file = form.get("file");
-  if (!passwordOk(password)) {
-    return html("<p>❌ Wrong password.</p>", 401);
-  }
-  if (!(file instanceof File)) {
-    return html("<p>❌ Missing CSV file.</p>", 400);
-  }
-
+  if (!passwordOk(password)) return html("<p>❌ Wrong password.</p>", 401);
+  if (!(file instanceof File)) return html("<p>❌ Missing CSV file.</p>", 400);
   const csvText = await file.text();
-  const result = await ingestScheduleCsv(ALEXYAH_WS, csvText);
-  if (result.parsed === 0) {
-    return html(
-      "<p>❌ No rows parsed. Make sure the CSV has Date, Start, Driver Name, Status.</p>",
-      422,
-    );
-  }
 
-  // Keep the bot alive during the transition: relay the identical upload.
-  let forwarded = "";
-  const botUrl = process.env.BOT_UPLOAD_URL;
-  if (botUrl) {
-    try {
-      const relay = new FormData();
-      relay.set("password", password);
-      relay.set("file", new Blob([csvText], { type: "text/csv" }), file.name);
-      const res = await fetch(`${botUrl.replace(/\/$/, "")}/upload-schedule`, {
-        method: "POST",
-        body: relay,
-      });
-      forwarded = res.ok
-        ? "<p>↪️ Forwarded to the dispatch bot.</p>"
-        : `<p>⚠️ Bot forward failed: HTTP ${res.status}.</p>`;
-    } catch (err) {
-      forwarded = `<p>⚠️ Bot forward failed: ${err instanceof Error ? err.message : "error"}.</p>`;
-    }
-  }
+  const relayError = process.env.BOT_UPLOAD_URL ? await relayToBot(csvText, password) : "off";
+  const relayLine =
+    relayError === "off" ? "" : relayError ? `<p>⚠️ Bot: ${relayError}.</p>` : "<p>↪️ Forwarded to the dispatch bot.</p>";
 
+  const slug = process.env.DISPATCH_WORKSPACE_SLUG?.trim();
+  if (!slug) return html(`<p>✅ Received.</p>${relayLine}`);
+  const [ws] = await db()
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.slug, slug))
+    .limit(1);
+  if (!ws) return html(`<p>❌ Workspace "${slug}" not found.</p>${relayLine}`, 500);
+
+  const r = await ingestRunsCsv(ws.id, csvText);
+  if (r.parsed === 0) {
+    return html(`<p>❌ No rows parsed. Make sure the CSV has Date, Start, Driver Name, Status.</p>${relayLine}`, 422);
+  }
   return html(
-    `<p>✅ Ingested ${result.upserted} trips (${result.skipped} skipped).</p>${forwarded}`,
+    `<p>✅ ${r.parsed} runs: ${r.inserted} new, ${r.statusChanges} status changes, ${r.newDrivers} new drivers, ${r.unmatched} without a driver.</p>${relayLine}`,
   );
 }

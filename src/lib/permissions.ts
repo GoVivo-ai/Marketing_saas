@@ -81,6 +81,51 @@ export async function canManageMessageTemplates(workspaceId: string): Promise<bo
 }
 
 /**
+ * Dispatch (drivers, trips, covers): Vivo's dispatch team (operations), every
+ * Vivo account — agency members included, they take driver calls on the line —
+ * and the client's own admins/supervisors. A client's lead agents don't.
+ */
+export function canUseDispatchRole(role: Role | string | undefined, wsRole: WorkspaceRole | null): boolean {
+  if (role === "operations" || role === "agency_member" || isPlatformAdmin(role)) return true;
+  return wsRole === "admin" || wsRole === "supervisor";
+}
+
+/**
+ * Modules still being built ship to production behind this gate: only
+ * developer accounts on the preview list see them (DEV_PREVIEW_EMAILS,
+ * comma-separated). The sidebar marks them "dev". Releasing a module is
+ * removing it from DEV_MODULES.
+ */
+export const DEV_MODULES = new Set(["/dispatch"]);
+
+const devPreviewEmails = () =>
+  (process.env.DEV_PREVIEW_EMAILS ?? "victor@govivo.ai")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+export async function canSeeDevModules(): Promise<boolean> {
+  const session = await auth();
+  const user = session?.user as { role?: string; email?: string | null } | undefined;
+  if (user?.role !== "developer") return false;
+  const email = (user.email ?? "").toLowerCase().trim();
+  return !!email && devPreviewEmails().includes(email);
+}
+
+export async function canUseDispatch(workspaceId: string): Promise<boolean> {
+  const u = await currentUser();
+  if (!u) return false;
+  if (DEV_MODULES.has("/dispatch")) return canSeeDevModules();
+  if (canUseDispatchRole(u.role, null)) return true;
+  return canUseDispatchRole(u.role, await getWorkspaceRole(u.id, workspaceId));
+}
+
+/** Action guard for the Dispatch module (pages render a notice instead, see the layout). */
+export async function requireDispatchAccess(workspaceId: string | null | undefined) {
+  if (!workspaceId || !(await canUseDispatch(workspaceId))) redirect("/leads/queue");
+}
+
+/**
  * True when the current user is an agent inside the given workspace: they only
  * get Leads, Contact Queue and Pipeline. Vivo's agency_member accounts ARE the
  * calling agents, so they're agents everywhere; agency admins never are.

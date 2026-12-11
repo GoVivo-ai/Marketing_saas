@@ -892,157 +892,298 @@ export const rcExtensions = pgTable(
 );
 
 // ─────────────────────────────────────────────────────────────────────────
-// Dispatch module — replaces the ops team's loose spreadsheets. The MDD
-// (EverDriven driver id) is the thread that joins drivers to their covers,
-// compliance interactions and schedule rows across every source system.
+// Dispatch — one place for a driver, from hired lead to taking trips
 // ─────────────────────────────────────────────────────────────────────────
 
 /**
- * Driver master — the platform-native replacement of the "All Drivers" Excel.
- * One row per driver; the MDD identifies them across EverDriven, SharePoint
- * and the dispatch bot.
+ * A driver on a client's roster (e.g. a transport client's EverDriven drivers). The
+ * MDD is EverDriven's driver number and the key every other source uses
+ * (trip CSV, covers, compliance). `leadId` links back to the lead Vivo
+ * prospected, so a driver's story starts at the ad that found them.
  */
-export const dispatchDrivers = pgTable(
-  "dispatch_drivers",
+export const drivers = pgTable(
+  "drivers",
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    /** EverDriven driver id — the cross-system key. Null when not assigned yet. */
+    leadId: text("lead_id").references(() => leads.id, { onDelete: "set null" }),
+    /** EverDriven driver number. Null while onboarding (not in the portal yet). */
     mdd: text("mdd"),
     name: text("name").notNull(),
-    /** Uppercased, accent/space-normalized name for cross-source matching. */
+    /** Uppercased, accent-free name — matches CSV rows that carry no MDD. */
     normName: text("norm_name").notNull(),
+    /** E.164 when it parses; the raw text otherwise. */
+    phone: text("phone"),
+    phoneAlt: text("phone_alt"),
+    email: text("email"),
     state: text("state"),
     area: text("area"),
     address: text("address"),
-    status: text("status").notNull().default("active"), // active | inactive
-    /** Whether the driver currently has routes assigned (master file split). */
+    /** onboarding | active | on_hold | inactive */
+    status: text("status").notNull().default("active"),
+    /** False for "Active — no routes": eligible but nothing assigned. */
     hasRoutes: boolean("has_routes").notNull().default(true),
-    phone: text("phone"),
-    email: text("email"),
+    /** es | en — the language every message to them goes out in. */
+    language: text("language"),
+    /** EverDriven/Contractor Compliance: eligible | not_eligible | unknown */
+    eligibility: text("eligibility").notNull().default("unknown"),
+    eligibilityNote: text("eligibility_note"),
+    eligibilityCheckedAt: timestamp("eligibility_checked_at"),
+    vehicle: text("vehicle"),
     emergencyName: text("emergency_name"),
     emergencyPhone: text("emergency_phone"),
     emergencyRelation: text("emergency_relation"),
-    camera: boolean("camera").notNull().default(false),
-    carSeats: integer("car_seats").notNull().default(0),
-    boosterSeats: integer("booster_seats").notNull().default(0),
+    /**
+     * Safety equipment on hand: { camera, carSeats, boosters, buckleGuard,
+     * hooks, vest, vestSize, sticker }. Loose on purpose — the list changes
+     * with EverDriven's requirements.
+     */
+    equipment: jsonb("equipment").$type<DriverEquipment>().notNull().default({}),
     notes: text("notes"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("dispatch_driver_mdd_unique").on(t.workspaceId, t.mdd),
-    index("dispatch_driver_workspace_idx").on(t.workspaceId),
-    index("dispatch_driver_norm_name_idx").on(t.workspaceId, t.normName),
+    uniqueIndex("driver_mdd_unique").on(t.workspaceId, t.mdd),
+    index("driver_workspace_idx").on(t.workspaceId, t.status),
+    index("driver_norm_name_idx").on(t.workspaceId, t.normName),
+    index("driver_lead_idx").on(t.leadId),
   ],
 );
 
+export type DriverEquipment = {
+  camera?: boolean;
+  carSeats?: number;
+  boosters?: number;
+  buckleGuard?: number;
+  hooks?: number;
+  vest?: boolean;
+  vestSize?: string;
+  sticker?: boolean;
+};
+
 /**
- * Ride covers — a driver can't make a trip and a rescue driver takes it.
- * Platform-native replacement of the "Ride Covers" Excel; raw names are kept
- * next to the resolved driver ids so imports never lose information.
+ * The driver's timeline: everything the team learns about them, in one
+ * feed — notes, calls, declined runs, incidents, status changes. Covers
+ * have their own table (they carry structured fields) and are merged into
+ * the feed on read.
  */
-export const dispatchCovers = pgTable(
-  "dispatch_covers",
+export const driverEvents = pgTable(
+  "driver_events",
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    /** Day the absence was reported. */
-    date: timestamp("date"),
-    /** Day the rescue actually covers. */
-    rescueDate: timestamp("rescue_date"),
-    company: text("company"),
+    driverId: text("driver_id")
+      .notNull()
+      .references(() => drivers.id, { onDelete: "cascade" }),
+    /** note | call | declined | no_show | incident | status | compliance */
+    kind: text("kind").notNull(),
+    body: text("body"),
+    /** When it happened (a declined run's trip date, an incident's day). */
+    occurredAt: timestamp("occurred_at").notNull().defaultNow(),
+    /** Null for system events (trip sync, imports). */
+    authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+    /** Free-form context, e.g. { run, tripDate, source }. */
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("driver_event_driver_idx").on(t.driverId, t.occurredAt),
+    index("driver_event_workspace_idx").on(t.workspaceId, t.kind, t.occurredAt),
+  ],
+);
+
+/**
+ * Absences and their covers — the "Ride Covers" spreadsheet. A driver calls
+ * the line instead of declining; whoever takes the call logs it here, then
+ * scheduling finds a rescue driver and swaps them in the portal.
+ */
+export const driverCovers = pgTable(
+  "driver_covers",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** Who took the driver's call (free text for imported history). */
+    receivedBy: text("received_by"),
+    receivedById: text("received_by_id").references(() => users.id, { onDelete: "set null" }),
+    /** Day the driver called. */
+    calledOn: date("called_on").notNull(),
+    /** Day they can't drive. */
+    affectedOn: date("affected_on").notNull(),
+    company: text("company").notNull().default("EverDriven"),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    driverName: text("driver_name").notNull(),
     area: text("area"),
     reason: text("reason"),
-    driverId: text("driver_id").references(() => dispatchDrivers.id, {
+    /** Run(s) affected, as named in the portal. */
+    runs: text("runs"),
+    rescueDriverId: text("rescue_driver_id").references(() => drivers.id, {
       onDelete: "set null",
     }),
-    driverName: text("driver_name"),
-    rescueDriverId: text("rescue_driver_id").references(
-      () => dispatchDrivers.id,
-      { onDelete: "set null" },
-    ),
-    rescueName: text("rescue_name"),
-    payment: text("payment"),
+    rescueDriverName: text("rescue_driver_name"),
+    rescueMdd: text("rescue_mdd"),
+    /** Who made the swap in the EverDriven portal. */
+    changedInPortalBy: text("changed_in_portal_by"),
+    /** Negotiated pay for the rescue (USD) — hard zones pay more. */
+    payment: numeric("payment", { precision: 10, scale: 2 }),
     comments: text("comments"),
+    /** open (no rescue yet) | covered | uncovered */
+    status: text("status").notNull().default("open"),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    index("dispatch_cover_workspace_idx").on(t.workspaceId, t.date),
-    index("dispatch_cover_driver_idx").on(t.driverId),
-    index("dispatch_cover_rescue_idx").on(t.rescueDriverId),
+    index("driver_cover_workspace_idx").on(t.workspaceId, t.affectedOn),
+    index("driver_cover_driver_idx").on(t.driverId),
+    index("driver_cover_rescue_idx").on(t.rescueDriverId),
   ],
 );
 
 /**
- * Compliance interactions — mirror of the SharePoint "Driver Incidents
- * Report" list (the company's official record; billing depends on it).
- * SharePoint stays the system of record: this table is a synced read model
- * (one-off CSV import today, Microsoft Graph sync next), keyed by spItemId.
+ * EverDriven runs, from the portal's "all runs" CSV (posted every 10 minutes
+ * by the Xpert worker to /upload-schedule). One row per run and day; a
+ * re-upload updates the status in place and keeps when it last changed, so
+ * "hasn't accepted for 40 minutes" is answerable.
  */
-export const dispatchInteractions = pgTable(
-  "dispatch_interactions",
+export const trips = pgTable(
+  "trips",
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
-    /** SharePoint list item id once synced via Graph; null on CSV imports. */
-    spItemId: text("sp_item_id"),
-    driverId: text("driver_id").references(() => dispatchDrivers.id, {
-      onDelete: "set null",
-    }),
+    tripDate: date("trip_date").notNull(),
+    /** "SR Name" in the CSV — the run's name, e.g. "NCA STAR ACADEMY 02 AM". */
+    run: text("run").notNull(),
+    start: text("start").notNull(),
+    end: text("end"),
+    driverId: text("driver_id").references(() => drivers.id, { onDelete: "set null" }),
+    driverMdd: text("driver_mdd"),
     driverName: text("driver_name"),
-    priority: text("priority"),
-    status: text("status"),
-    /** Plain-text description (SharePoint's HTML stripped on import). */
-    description: text("description"),
-    classification: text("classification"),
-    category: text("category"),
-    /** SharePoint multi-choice, stored as JSON array of strings. */
-    subCategories: jsonb("sub_categories"),
-    assignedTo: text("assigned_to"),
-    createdBy: text("created_by"),
-    modifiedBy: text("modified_by"),
-    /** Timestamps as recorded in SharePoint. */
-    spCreatedAt: timestamp("sp_created_at"),
-    spModifiedAt: timestamp("sp_modified_at"),
-    resolvedAt: timestamp("resolved_at"),
-    createdAt: timestamp("created_at").notNull().defaultNow(),
+    vehicle: text("vehicle"),
+    stops: integer("stops"),
+    passengers: integer("passengers"),
+    miles: numeric("miles", { precision: 8, scale: 1 }),
+    /** As the portal says it: Scheduled, At Risk, Accepted, ToStop, AtStop, Completed, NoShow, Canceled, Declined… */
+    status: text("status").notNull(),
+    statusChangedAt: timestamp("status_changed_at").notNull().defaultNow(),
+    firstSeenAt: timestamp("first_seen_at").notNull().defaultNow(),
+    lastSeenAt: timestamp("last_seen_at").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("dispatch_interaction_sp_unique").on(t.workspaceId, t.spItemId),
-    index("dispatch_interaction_workspace_idx").on(t.workspaceId, t.spCreatedAt),
-    index("dispatch_interaction_driver_idx").on(t.driverId),
+    uniqueIndex("trip_unique").on(t.workspaceId, t.tripDate, t.run, t.start),
+    index("trip_date_idx").on(t.workspaceId, t.tripDate),
+    index("trip_driver_idx").on(t.driverId, t.tripDate),
+  ],
+);
+
+/** Every CSV the worker posted — the schedule's freshness and the worker's health. */
+export const tripUploads = pgTable(
+  "trip_uploads",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    rows: integer("rows").notNull(),
+    upserted: integer("upserted").notNull(),
+    statusChanges: integer("status_changes").notNull().default(0),
+    unmatched: integer("unmatched").notNull().default(0),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("trip_upload_workspace_idx").on(t.workspaceId, t.createdAt)],
+);
+
+/**
+ * A client's connection to a transport portal (today: EverDriven). The portal
+ * has no API and blocks datacenter IPs, so a connector on a Vivo-controlled
+ * machine does the fetching; it authenticates with this row's token (only the
+ * SHA-256 is stored) and the token alone says which workspace it feeds.
+ * Schedule and window live here so they're changed from Martech, not on the
+ * machine. last_seen_at/agent_state are the connector's heartbeat.
+ */
+export const portalConnections = pgTable(
+  "portal_connections",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull().default("everdriven"),
+    tokenHash: text("token_hash").notNull(),
+    tokenPreview: text("token_preview").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    intervalMinutes: integer("interval_minutes").notNull().default(10),
+    windowStartHour: integer("window_start_hour").notNull().default(5),
+    windowEndHour: integer("window_end_hour").notNull().default(19),
+    timezone: text("timezone").notNull().default("America/Los_Angeles"),
+    lastSeenAt: timestamp("last_seen_at"),
+    /** ok | login_required | portal_changed | error — as the connector reports it. */
+    agentState: text("agent_state"),
+    agentError: text("agent_error"),
+    agentVersion: text("agent_version"),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("portal_connection_unique").on(t.workspaceId, t.provider),
+    uniqueIndex("portal_connection_token_unique").on(t.tokenHash),
   ],
 );
 
 /**
- * Per-workspace Microsoft Graph connection for the dispatch module: each
- * client registers its own Entra app (Sites.Selected, granted to one site)
- * and connects it here — no shared credentials, no env coupling. The client
- * secret is AES-256-GCM encrypted like every other stored credential.
+ * One fetch from the portal: requested by the schedule or by someone's
+ * "Refresh" button, claimed by the connector, finished with the ingest result
+ * or the reason it failed. The raw CSV is kept (30 days) only when it differs
+ * from the previous one, for audit and re-processing.
  */
-export const dispatchConnections = pgTable("dispatch_connections", {
-  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
-  workspaceId: text("workspace_id")
-    .notNull()
-    .unique()
-    .references(() => workspaces.id, { onDelete: "cascade" }),
-  tenantId: text("tenant_id").notNull(),
-  clientId: text("client_id").notNull(),
-  clientSecretEnc: text("client_secret_enc").notNull(),
-  siteUrl: text("site_url").notNull(),
-  /** SharePoint list id (preferred) or display name. */
-  listName: text("list_name").notNull(),
-  lastSyncedAt: timestamp("last_synced_at"),
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-  updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+export const portalSyncs = pgTable(
+  "portal_syncs",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => portalConnections.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** schedule | manual */
+    trigger: text("trigger").notNull(),
+    requestedById: text("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+    /** pending | running | done | failed */
+    status: text("status").notNull().default("pending"),
+    requestedAt: timestamp("requested_at").notNull().defaultNow(),
+    startedAt: timestamp("started_at"),
+    finishedAt: timestamp("finished_at"),
+    result: jsonb("result").$type<PortalSyncResult>(),
+    error: text("error"),
+    fileHash: text("file_hash"),
+    rawCsv: text("raw_csv"),
+  },
+  (t) => [
+    index("portal_sync_connection_idx").on(t.connectionId, t.requestedAt),
+    index("portal_sync_status_idx").on(t.connectionId, t.status),
+  ],
+);
+
+export type PortalSyncResult = {
+  parsed: number;
+  inserted: number;
+  statusChanges: number;
+  declined: number;
+  removed: number;
+  newDrivers: number;
+  unmatched: number;
+  unchanged?: boolean;
+};
 
 /**
  * One inbound lead webhook per workspace. The token is the whole credential:
@@ -1064,47 +1205,6 @@ export const inboundWebhooks = pgTable("inbound_webhooks", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
-
-/**
- * EverDriven trip assignments, ingested directly from the sync script's CSV
- * upload (see /upload-schedule). Unlike the bot's Google Sheet — which gets
- * replaced on every upload — rows accumulate per day, so the schedule has
- * history. Re-uploads of the same trip update its status in place.
- */
-export const dispatchScheduleTrips = pgTable(
-  "dispatch_schedule_trips",
-  {
-    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "cascade" }),
-    /** Trip date parsed from EverDriven's "M/D Day" column. */
-    tripDate: date("trip_date").notNull(),
-    start: text("start").notNull(),
-    end: text("end"),
-    driverName: text("driver_name").notNull(),
-    /** Normalized driver name — part of the upsert key. */
-    normName: text("norm_name").notNull(),
-    driverId: text("driver_id").references(() => dispatchDrivers.id, {
-      onDelete: "set null",
-    }),
-    status: text("status"),
-    run: text("run"),
-    uploadedAt: timestamp("uploaded_at").notNull().defaultNow(),
-    createdAt: timestamp("created_at").notNull().defaultNow(),
-  },
-  (t) => [
-    uniqueIndex("dispatch_trip_unique").on(
-      t.workspaceId,
-      t.tripDate,
-      t.run,
-      t.normName,
-      t.start,
-    ),
-    index("dispatch_trip_date_idx").on(t.workspaceId, t.tripDate),
-    index("dispatch_trip_driver_idx").on(t.driverId),
-  ],
-);
 
 // ─────────────────────────────────────────────────────────────────────────
 // API keys — personal bearer tokens for the read-only MCP server

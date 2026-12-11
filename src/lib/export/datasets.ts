@@ -4,7 +4,7 @@ import {
   getPipelineLeadsForExport,
   type PipelineDateBasis,
 } from "@/lib/data";
-import { getDispatchDirectory } from "@/lib/dispatch-data";
+import { getDriverDirectory } from "@/lib/dispatch/data";
 import {
   CALL_LOG_PARTIAL_NOTE,
   getDailyCallReport,
@@ -223,10 +223,11 @@ export async function buildExportTable(
     }
 
     case "dispatch": {
-      const dir = await getDispatchDirectory(workspaceId, {
+      const dir = await getDriverDirectory(workspaceId, {
         q: sp.get("q"),
         area: sp.get("area"),
         status: sp.get("status"),
+        language: sp.get("language"),
         page: 1,
         pageSize: EXPORT_ROW_CAP,
       });
@@ -235,36 +236,32 @@ export async function buildExportTable(
         title: `${workspaceName} — Drivers`,
         subtitle: `${dir.total} drivers`,
         columns: [
-          { key: "id", label: "Driver ID", width: 14 },
           { key: "mdd", label: "MDD", width: 9 },
-          { key: "name", label: "Driver", width: 18 },
+          { key: "name", label: "Driver", width: 20 },
           { key: "status", label: "Status", width: 10 },
+          { key: "eligibility", label: "Eligibility", width: 11 },
           { key: "area", label: "Area", width: 12 },
           { key: "state", label: "State", width: 10 },
-          { key: "phone", label: "Phone", width: 12 },
-          { key: "email", label: "Email", width: 20 },
-          { key: "camera", label: "Camera", width: 8 },
-          { key: "carSeats", label: "Car seats", align: "right", width: 8 },
-          { key: "boosterSeats", label: "Boosters", align: "right", width: 8 },
-          { key: "coverCount", label: "Covers", align: "right", width: 8 },
-          { key: "interactionCount", label: "Touches", align: "right", width: 8 },
-          { key: "lastInteractionAt", label: "Last touch", width: 10 },
+          { key: "language", label: "Language", width: 8 },
+          { key: "phone", label: "Phone", width: 13 },
+          { key: "email", label: "Email", width: 22 },
+          { key: "tripsToday", label: "Runs today", align: "right", width: 8 },
+          { key: "absences30d", label: "Absences 30d", align: "right", width: 9 },
+          { key: "declined30d", label: "Declined 30d", align: "right", width: 9 },
         ],
         rows: dir.drivers.map((d) => ({
-          id: d.id,
           mdd: d.mdd ?? "",
           name: d.name,
-          status: d.status,
+          status: d.status === "active" && !d.hasRoutes ? "active (no routes)" : d.status,
+          eligibility: d.eligibility.replace("_", " "),
           area: d.area ?? "",
           state: d.state ?? "",
+          language: d.language ?? "",
           phone: d.phone ?? "",
           email: d.email ?? "",
-          camera: d.camera ? "Yes" : "No",
-          carSeats: d.carSeats,
-          boosterSeats: d.boosterSeats,
-          coverCount: d.coverCount,
-          interactionCount: d.interactionCount,
-          lastInteractionAt: d.lastInteractionAt,
+          tripsToday: d.tripsToday,
+          absences30d: d.absences30d,
+          declined30d: d.declined30d,
         })),
       };
     }

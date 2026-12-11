@@ -9,14 +9,7 @@ import {
   setRingCentralEnvironment,
 } from "@/lib/actions/ringcentral";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { IntegrationHeader, StatusPill } from "@/components/app/settings/settings-ui";
 
 const MESSAGES: Record<string, { type: "success" | "error" | "info"; text: string }> = {
   connected: { type: "success", text: "RingCentral connected." },
@@ -58,93 +51,88 @@ export function RingCentralConnectCard({
     window.history.replaceState(null, "", "/settings/general");
   }, [params]);
 
+  const status = connected ? (
+    fromNumber ? (
+      <StatusPill tone="ok">Connected</StatusPill>
+    ) : (
+      <StatusPill tone="warn">No number found</StatusPill>
+    )
+  ) : (
+    <StatusPill tone="off">Not connected</StatusPill>
+  );
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">
-          <Phone className="h-4 w-4 text-primary" />
-          RingCentral
-        </CardTitle>
-        <CardDescription>
-          Connect your own RingCentral account to call and text leads directly
-          from the platform. Calls ring your RingCentral phone first, then dial
-          the lead.
-        </CardDescription>
-      </CardHeader>
-      <CardContent>
-        {isAdmin && (
-          <div className="mb-4 rounded-lg border border-dashed p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="flex items-center gap-1.5 text-sm font-medium">
-                  <FlaskConical className="h-3.5 w-3.5 text-primary" />
-                  Environment
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Agency-wide. Sandbox uses RingCentral test accounts only.
-                </p>
-              </div>
-              <div className="flex gap-1">
-                {(["production", "sandbox"] as const).map((e) => (
-                  <form key={e} action={setRingCentralEnvironment}>
-                    <input type="hidden" name="env" value={e} />
-                    <Button
-                      type="submit"
-                      size="sm"
-                      variant={env === e ? "default" : "outline"}
-                      disabled={env === e}
-                    >
-                      {e === "production" ? "Production" : "Sandbox"}
-                    </Button>
-                  </form>
-                ))}
-              </div>
-            </div>
-            {!envConfigured && (
-              <p className="mt-2 text-xs text-destructive">
-                The {env} environment is missing its Client ID/Secret on the
-                server. Add the credentials before connecting.
-              </p>
-            )}
-            <p className="mt-2 text-xs text-muted-foreground">
-              Switching environments invalidates current connections — users
-              will need to reconnect.
-            </p>
-          </div>
-        )}
-        {connected ? (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border p-4">
-            <div className="min-w-44">
-              <p className="text-sm font-medium">Connected</p>
-              {fromNumber ? (
-                <Badge variant="secondary" className="mt-1">
-                  {fromNumber}
-                </Badge>
-              ) : (
-                <Badge variant="destructive" className="mt-1">
-                  No number found
-                </Badge>
-              )}
-            </div>
-            <form action={disconnectRingCentral} className="flex-1">
-              <Button variant="ghost" size="sm" type="submit">
+    <div>
+      <IntegrationHeader
+        icon={Phone}
+        name="RingCentral"
+        status={status}
+        description={
+          connected && fromNumber ? (
+            <>
+              Calls and texts go out from{" "}
+              <span className="font-medium text-foreground">{fromNumber}</span>. It
+              runs the Vivo phone at the bottom-right of every page, and every call
+              and text is logged on the lead.
+            </>
+          ) : (
+            "Call and text leads from your own RingCentral number. It runs the Vivo phone at the bottom-right of every page; calls ring your phone first, then dial the lead."
+          )
+        }
+        action={
+          connected ? (
+            <form action={disconnectRingCentral}>
+              <Button variant="ghost" size="sm" type="submit" className="text-muted-foreground">
                 <Unplug className="mr-1 h-3.5 w-3.5" />
                 Disconnect
               </Button>
             </form>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4">
-            <p className="text-sm text-muted-foreground">
-              Not connected. You&apos;ll be redirected to RingCentral to sign in.
-            </p>
+          ) : (
             <Button size="sm" render={<a href="/api/ringcentral/start" />}>
               <Plug className="mr-1 h-3.5 w-3.5" />
-              Connect RingCentral
+              Connect
             </Button>
+          )
+        }
+      />
+      {isAdmin && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-dashed bg-muted/30 px-5 py-3 sm:pl-[4.5rem]">
+          <div className="min-w-0 space-y-0.5">
+            <p className="flex items-center gap-1.5 text-[13px] font-medium">
+              <FlaskConical className="h-3.5 w-3.5 text-muted-foreground" />
+              Environment · agency-wide
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Sandbox uses RingCentral test accounts. Switching signs everyone out of
+              RingCentral.
+            </p>
+            {!envConfigured && (
+              <p className="text-xs text-destructive">
+                The {env} environment is missing its Client ID/Secret on the server.
+              </p>
+            )}
           </div>
-        )}
-      </CardContent>
-    </Card>
+          <div className="inline-flex rounded-lg bg-muted p-0.5 ring-1 ring-foreground/5">
+            {(["production", "sandbox"] as const).map((e) => (
+              <form key={e} action={setRingCentralEnvironment}>
+                <input type="hidden" name="env" value={e} />
+                <button
+                  type="submit"
+                  disabled={env === e}
+                  aria-pressed={env === e}
+                  className={
+                    env === e
+                      ? "h-7 rounded-md bg-card px-3 text-xs font-medium text-foreground shadow-xs"
+                      : "h-7 rounded-md px-3 text-xs font-medium text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground active:scale-[0.97]"
+                  }
+                >
+                  {e === "production" ? "Production" : "Sandbox"}
+                </button>
+              </form>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

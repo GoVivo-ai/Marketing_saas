@@ -6,7 +6,7 @@ import { auth, signOut } from "@/lib/auth";
 import { getWorkspaceContext } from "@/lib/data";
 import { isRingCentralConnected } from "@/lib/settings";
 import { getMaintenance } from "@/lib/settings";
-import { canManageWorkspace, isWorkspaceAgent } from "@/lib/permissions";
+import { canManageWorkspace, canUseDispatch, isWorkspaceAgent } from "@/lib/permissions";
 import { VivoLogo } from "@/components/app/vivo-logo";
 import { LocalDateTime } from "@/components/app/local-datetime";
 import { AppSidebar } from "@/components/app/sidebar";
@@ -86,12 +86,13 @@ export default async function AppLayout({
   const softphone = session?.user?.id
     ? await isRingCentralConnected(session.user.id)
     : false;
-  const [canManageActive, isAgent] = active
+  const [canManageActive, isAgent, canDispatch] = active
     ? await Promise.all([
         canManageWorkspace(active.id),
         isWorkspaceAgent(active.id),
+        canUseDispatch(active.id),
       ])
-    : [false, false];
+    : [false, false, false];
 
   const initials = (session.user.name ?? "U")
     .split(" ")
@@ -112,6 +113,7 @@ export default async function AppLayout({
           role={role}
           canManageActive={canManageActive}
           isAgent={isAgent}
+          canDispatch={canDispatch}
         />
         {/* min-w-0 lets this flex item shrink to the viewport, so wide content
           (e.g. a pipeline with many stages) scrolls inside instead of

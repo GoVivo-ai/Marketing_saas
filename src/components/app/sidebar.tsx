@@ -16,10 +16,8 @@ import {
   Bus,
   Headset,
   PhoneCall,
-  Plug,
   Settings,
   TerminalSquare,
-  Users,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SupportDialog } from "./support-dialog";
@@ -112,14 +110,12 @@ export function AppSidebar({
   workspaces,
   activeWorkspaceId,
   role,
-  canManageActive,
   isAgent,
   canDispatch,
 }: {
   workspaces: WorkspaceInfo[];
   activeWorkspaceId: string | null;
   role?: string;
-  canManageActive?: boolean;
   isAgent?: boolean;
   /** Dispatch is its own grant: Vivo agents taking driver calls get it on top of Contact. */
   canDispatch?: boolean;
@@ -171,24 +167,11 @@ export function AppSidebar({
     writeCollapsed([...now]);
   }, [pathname, currentGroup]);
 
-  // Connections only for those who can manage the active workspace (agency or
-  // the client's supervisors/admins). The team link is the agency roster for
-  // agency users and the client's own org for clients; agents don't get it —
-  // they keep Settings for their own account (password, dialer).
+  // One way into Settings: its own section nav (Account, Workspace,
+  // Connections, Clients & team…) lives inside, gated per role there, so the
+  // rail doesn't repeat those links.
   const bottomNav = [
-    ...(canManageActive && !isOperations
-      ? [{ href: "/settings", label: "Connections", icon: Plug }]
-      : []),
-    ...(isAgent || isOperations
-      ? []
-      : [
-          {
-            href: "/settings/team",
-            label: role === "client" ? "Team" : "Clients & Team",
-            icon: Users,
-          },
-        ]),
-    { href: "/settings/general", label: "Settings", icon: Settings },
+    { href: "/settings/general", label: "Settings", icon: Settings, match: "/settings" },
     // Developers get their own dashboard: maintenance mode + system status.
     ...(role === "developer"
       ? [{ href: "/dev", label: "Developer", icon: TerminalSquare }]
@@ -200,14 +183,15 @@ export function AppSidebar({
   const showSupport =
     role === "agency_admin" || role === "agency_member" || role === "developer";
 
-  const item = (href: string, label: string, Icon: typeof LayoutDashboard) => (
+  const item = (href: string, label: string, Icon: typeof LayoutDashboard, match?: string) => (
     <Link
       key={href}
       href={href}
       className={cn(
         "flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors",
         // Exact match only: /reports/agents must not light "Funnel" too.
-        pathname === href
+        // A section entry (Settings) stays lit on every page under it.
+        (match ? pathname === match || pathname.startsWith(`${match}/`) : pathname === href)
           ? "bg-primary/10 text-primary"
           : "text-muted-foreground hover:bg-muted hover:text-foreground",
       )}
@@ -298,7 +282,7 @@ export function AppSidebar({
 
       <nav className="space-y-1 border-t px-3 py-3">
         {showSupport && <SupportDialog />}
-        {bottomNav.map((n) => item(n.href, n.label, n.icon))}
+        {bottomNav.map((n) => item(n.href, n.label, n.icon, "match" in n ? n.match : undefined))}
         <LegalLinks className="px-3 pt-2" />
       </nav>
     </aside>

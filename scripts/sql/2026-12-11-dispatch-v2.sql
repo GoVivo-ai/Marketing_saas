@@ -1,11 +1,9 @@
--- Dispatch v2 (2026-12-11): replaces the August dispatch module.
--- Run ONCE against production at cutover, by Victor's order only (no migrations
--- in this repo; db:push is broken). Drops the old module's 5 tables and their
--- data (274 drivers / 1,121 covers frozen at 2026-08-04 — re-imported from the
--- spreadsheets by scripts/import-dispatch-roster.ts), then creates the new ones.
+-- Dispatch v2 (2026-12-11): new tables for the Dispatch module and its portal
+-- connector. ADDITIVE ONLY — the August module's dispatch_* tables are left
+-- untouched (see 2026-12-11-drop-old-dispatch.sql, run separately, later).
+-- Run once against production, by Victor's order only (no migrations in this
+-- repo; db:push is broken).
 BEGIN;
-
-DROP TABLE IF EXISTS dispatch_schedule_trips, dispatch_interactions, dispatch_covers, dispatch_connections, dispatch_drivers CASCADE;
 
 CREATE TABLE "driver_covers" (
 	"id" text PRIMARY KEY NOT NULL,
@@ -70,6 +68,40 @@ CREATE TABLE "drivers" (
 	"created_at" timestamp DEFAULT now() NOT NULL,
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
+CREATE TABLE "portal_connections" (
+	"id" text PRIMARY KEY NOT NULL,
+	"workspace_id" text NOT NULL,
+	"provider" text DEFAULT 'everdriven' NOT NULL,
+	"token_hash" text NOT NULL,
+	"token_preview" text NOT NULL,
+	"enabled" boolean DEFAULT true NOT NULL,
+	"interval_minutes" integer DEFAULT 10 NOT NULL,
+	"window_start_hour" integer DEFAULT 5 NOT NULL,
+	"window_end_hour" integer DEFAULT 19 NOT NULL,
+	"timezone" text DEFAULT 'America/Los_Angeles' NOT NULL,
+	"last_seen_at" timestamp,
+	"agent_state" text,
+	"agent_error" text,
+	"agent_version" text,
+	"created_by_id" text,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+CREATE TABLE "portal_syncs" (
+	"id" text PRIMARY KEY NOT NULL,
+	"connection_id" text NOT NULL,
+	"workspace_id" text NOT NULL,
+	"trigger" text NOT NULL,
+	"requested_by_id" text,
+	"status" text DEFAULT 'pending' NOT NULL,
+	"requested_at" timestamp DEFAULT now() NOT NULL,
+	"started_at" timestamp,
+	"finished_at" timestamp,
+	"result" jsonb,
+	"error" text,
+	"file_hash" text,
+	"raw_csv" text
+);
 CREATE TABLE "trip_uploads" (
 	"id" text PRIMARY KEY NOT NULL,
 	"workspace_id" text NOT NULL,
@@ -108,6 +140,11 @@ ALTER TABLE "driver_events" ADD CONSTRAINT "driver_events_driver_id_drivers_id_f
 ALTER TABLE "driver_events" ADD CONSTRAINT "driver_events_author_id_users_id_fk" FOREIGN KEY ("author_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "drivers" ADD CONSTRAINT "drivers_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "drivers" ADD CONSTRAINT "drivers_lead_id_leads_id_fk" FOREIGN KEY ("lead_id") REFERENCES "public"."leads"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "portal_connections" ADD CONSTRAINT "portal_connections_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "portal_connections" ADD CONSTRAINT "portal_connections_created_by_id_users_id_fk" FOREIGN KEY ("created_by_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "portal_syncs" ADD CONSTRAINT "portal_syncs_connection_id_portal_connections_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."portal_connections"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "portal_syncs" ADD CONSTRAINT "portal_syncs_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "portal_syncs" ADD CONSTRAINT "portal_syncs_requested_by_id_users_id_fk" FOREIGN KEY ("requested_by_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "trip_uploads" ADD CONSTRAINT "trip_uploads_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "trips" ADD CONSTRAINT "trips_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "trips" ADD CONSTRAINT "trips_driver_id_drivers_id_fk" FOREIGN KEY ("driver_id") REFERENCES "public"."drivers"("id") ON DELETE set null ON UPDATE no action;
@@ -120,6 +157,10 @@ CREATE UNIQUE INDEX "driver_mdd_unique" ON "drivers" USING btree ("workspace_id"
 CREATE INDEX "driver_workspace_idx" ON "drivers" USING btree ("workspace_id","status");
 CREATE INDEX "driver_norm_name_idx" ON "drivers" USING btree ("workspace_id","norm_name");
 CREATE INDEX "driver_lead_idx" ON "drivers" USING btree ("lead_id");
+CREATE UNIQUE INDEX "portal_connection_unique" ON "portal_connections" USING btree ("workspace_id","provider");
+CREATE UNIQUE INDEX "portal_connection_token_unique" ON "portal_connections" USING btree ("token_hash");
+CREATE INDEX "portal_sync_connection_idx" ON "portal_syncs" USING btree ("connection_id","requested_at");
+CREATE INDEX "portal_sync_status_idx" ON "portal_syncs" USING btree ("connection_id","status");
 CREATE INDEX "trip_upload_workspace_idx" ON "trip_uploads" USING btree ("workspace_id","created_at");
 CREATE UNIQUE INDEX "trip_unique" ON "trips" USING btree ("workspace_id","trip_date","run","start");
 CREATE INDEX "trip_date_idx" ON "trips" USING btree ("workspace_id","trip_date");

@@ -90,14 +90,37 @@ export function canUseDispatchRole(role: Role | string | undefined, wsRole: Work
   return wsRole === "admin" || wsRole === "supervisor";
 }
 
+/**
+ * Modules still being built ship to production behind this gate: only
+ * developer accounts on the preview list see them (DEV_PREVIEW_EMAILS,
+ * comma-separated). The sidebar marks them "dev". Releasing a module is
+ * removing it from DEV_MODULES.
+ */
+export const DEV_MODULES = new Set(["/dispatch"]);
+
+const devPreviewEmails = () =>
+  (process.env.DEV_PREVIEW_EMAILS ?? "victor@govivo.ai")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+export async function canSeeDevModules(): Promise<boolean> {
+  const session = await auth();
+  const user = session?.user as { role?: string; email?: string | null } | undefined;
+  if (user?.role !== "developer") return false;
+  const email = (user.email ?? "").toLowerCase().trim();
+  return !!email && devPreviewEmails().includes(email);
+}
+
 export async function canUseDispatch(workspaceId: string): Promise<boolean> {
   const u = await currentUser();
   if (!u) return false;
+  if (DEV_MODULES.has("/dispatch")) return canSeeDevModules();
   if (canUseDispatchRole(u.role, null)) return true;
   return canUseDispatchRole(u.role, await getWorkspaceRole(u.id, workspaceId));
 }
 
-/** Page/action guard for the Dispatch module. */
+/** Action guard for the Dispatch module (pages render a notice instead, see the layout). */
 export async function requireDispatchAccess(workspaceId: string | null | undefined) {
   if (!workspaceId || !(await canUseDispatch(workspaceId))) redirect("/leads/queue");
 }

@@ -9,7 +9,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { businessDay } from "@/lib/business-time";
 import { normalizeMdd, normalizeName, tidyName } from "./normalize";
-import { statusKey, tripBucket } from "./trips";
+import { REMOVED_STATUS, statusKey, tripBucket } from "./trips";
 
 export interface RunRow {
   tripDate: string; // YYYY-MM-DD
@@ -149,6 +149,8 @@ export interface IngestResult {
   unmatched: number;
   declinedEvents: number;
   newDrivers: number;
+  /** Runs of the downloaded day(s) that the portal no longer lists. */
+  removed: number;
 }
 
 const tripKey = (d: string, run: string, start: string) => `${d}|${run}|${start}`;
@@ -163,6 +165,7 @@ export async function ingestRunsCsv(workspaceId: string, csvText: string): Promi
     unmatched: 0,
     declinedEvents: 0,
     newDrivers: 0,
+    removed: 0,
   };
   if (rows.length === 0) return result;
 
@@ -290,6 +293,23 @@ export async function ingestRunsCsv(workspaceId: string, csvText: string): Promi
       driver.vehicle = r.vehicle;
     }
   }
+
+  // Each download is the whole day: a run we had for that day that is no
+  // longer listed was pulled from the portal. Mark it, don't delete it.
+  let gone = existing.filter(
+    (t) => !seen.has(tripKey(t.tripDate, t.run, t.start)) && statusKey(t.status) !== statusKey(REMOVED_STATUS),
+  );
+  // A half-loaded download would look like a mass removal: past a third of
+  // the day's runs, trust the earlier data and change nothing.
+  if (gone.length > 10 && gone.length > existing.length / 3) gone = [];
+  for (let i = 0; i < gone.length; i += 1000) {
+    await d
+      .update(schema.trips)
+      .set({ status: REMOVED_STATUS, statusChangedAt: now })
+      .where(inArray(schema.trips.id, gone.slice(i, i + 1000).map((t) => t.id)));
+  }
+  result.removed = gone.length;
+  result.statusChanges += gone.length;
 
   for (let i = 0; i < untouched.length; i += 1000) {
     await d

@@ -1,9 +1,9 @@
 #!/bin/sh
-# MODE=loop (default): scheduled fetches, headless.
+# MODE=agent (default): polls Martech and downloads when told to, headless.
 # MODE=login: virtual display + noVNC on :6080 so a person can sign in once.
 # MODE=once: a single fetch + upload (for testing).
 set -e
-MODE="${MODE:-loop}"
+MODE="${MODE:-agent}"
 
 if [ "$MODE" = "login" ]; then
   Xvfb :99 -screen 0 1600x900x24 -nolisten tcp >/tmp/xvfb.log 2>&1 &

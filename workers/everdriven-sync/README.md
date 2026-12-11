@@ -1,8 +1,11 @@
 # EverDriven schedule connector
 
-Fetches the "all runs" CSV from the EverDriven Service Provider portal every
-10 minutes (5 AM–7 PM Pacific) and posts it to Martech's `/upload-schedule`.
-Martech keeps the history and runs everything downstream.
+Downloads the "all runs" CSV from the EverDriven Service Provider portal when
+Martech asks for it, and sends it back to Martech. Martech decides when: on the
+client's schedule (set in **Dispatch → Portal connector**, e.g. every 10 min,
+5 AM–7 PM Pacific) and whenever someone presses **Refresh from EverDriven**.
+The worker polls Martech every ~20 s; that poll is also its heartbeat, so
+Martech shows it offline when it stops.
 
 It exists because EverDriven offers no provider API and its Microsoft (Azure AD
 B2C) login rejects datacenter IPs, so the fetch must run on a residential or
@@ -13,10 +16,10 @@ replaced and nothing else in Martech changes.
 ## Run on the host
 
 ```sh
-cp env.example .env && chmod 600 .env   # fill UPLOAD_PASSWORD
+cp env.example .env && chmod 600 .env   # MARTECH_URL + CONNECTOR_TOKEN from Martech
 docker compose build
-MODE=once docker compose run --rm everdriven-sync     # one test fetch
-docker compose up -d                                   # scheduled loop
+MODE=once docker compose run --rm everdriven-sync     # one test download + upload
+docker compose up -d                                   # the agent (restarts by itself)
 docker logs -f everdriven-sync
 cat data/status.json                                   # health
 ```
@@ -39,7 +42,13 @@ docker compose up -d
 
 `data/` holds the browser profile (the live session): treat it like a password.
 
-## Exit codes / status.json `last_result`
+## What Martech sees
 
-`ok` · `needs_login` (session expired → sign in again) · `no_data` (no runs or
-page didn't load) · `upload_failed` · `timeout`.
+Each job ends as **done** (with the counts) or **failed** with the reason:
+`login_required` (session expired → sign in again, see above), the schedule
+page didn't load, no runs listed today, or the upload failed. The connector's
+state and last contact show on the Portal connector tab; `data/status.json`
+keeps the same locally.
+
+Changing the token in Martech disconnects this worker until `.env` gets the
+new one (`docker compose up -d` after editing).

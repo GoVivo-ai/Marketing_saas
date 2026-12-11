@@ -9,6 +9,8 @@ import { getDispatchStats, getTripDays, getTripsForDay, todayPacific } from "@/l
 import { type TripBucket } from "@/lib/dispatch/trips";
 import { CallDriverButton } from "@/components/app/dispatch/call-driver-button";
 import { TripStatusBadge } from "@/components/app/dispatch/badges";
+import { PortalRefresh } from "@/components/app/dispatch/portal-refresh";
+import { getConnectorState } from "@/lib/dispatch/connector-data";
 
 export const dynamic = "force-dynamic";
 
@@ -90,10 +92,11 @@ export default async function TripsPage({
   const day = sp.day && /^\d{4}-\d{2}-\d{2}$/.test(sp.day) ? sp.day : today;
   const filter = FILTERS.find((f) => f.key === sp.show) ?? FILTERS[0];
 
-  const [days, all, stats] = await Promise.all([
+  const [days, all, stats, connector] = await Promise.all([
     getTripDays(active.id),
     getTripsForDay(active.id, day),
     getDispatchStats(active.id),
+    getConnectorState(active.id),
   ]);
   const dayList = [...new Set([...days, today])].sort();
   const attention = all.filter((t) => t.bucket === "not_accepted" || t.bucket === "declined");
@@ -126,11 +129,16 @@ export default async function TripsPage({
             </Link>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {stats.lastUpload
-            ? `EverDriven portal synced ${formatDistanceToNowStrict(stats.lastUpload.at, { addSuffix: true })}`
-            : "No portal sync yet — the EverDriven connector hasn't posted a file."}
-        </p>
+        <PortalRefresh
+          state={{
+            configured: !!connector,
+            enabled: connector?.enabled ?? false,
+            online: connector?.online ?? false,
+            agentState: connector?.agentState ?? null,
+            lastCheckedAt: (connector?.lastCheckedAt ?? stats.lastUpload?.at ?? null)?.toISOString() ?? null,
+            inFlightId: connector?.inFlightId ?? null,
+          }}
+        />
       </div>
 
       {day === today && attention.length > 0 && filter.key === "all" && (

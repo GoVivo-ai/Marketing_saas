@@ -7,10 +7,17 @@
 export const statusKey = (s: string | null | undefined) =>
   (s ?? "").toLowerCase().replace(/[^a-z]/g, "");
 
+/**
+ * Ours, not the portal's: a run that was in an earlier download of the day
+ * and is gone from the latest one (the provider pulled it or reassigned it
+ * under another run number).
+ */
+export const REMOVED_STATUS = "Removed";
+
 /** Offered to the driver and not accepted yet — the bot's reminder trigger. */
 const NOT_ACCEPTED = new Set(["scheduled", "atrisk", "offered", "pending", "assigned", "unaccepted"]);
 const DECLINED = new Set(["declined", "rejected"]);
-const CLOSED = new Set(["completed", "noshow", "canceled", "cancelled"]);
+const CLOSED = new Set(["completed", "noshow", "canceled", "cancelled", "removed"]);
 const MOVING = new Set(["accepted", "tostop", "atstop", "enroute", "inprogress"]);
 
 export type TripBucket = "not_accepted" | "declined" | "in_progress" | "closed" | "other";
@@ -38,6 +45,7 @@ export function tripStatusLabel(status: string): string {
     canceled: "Canceled",
     cancelled: "Canceled",
     declined: "Declined",
+    removed: "Removed from portal",
   };
   return labels[k] ?? status;
 }

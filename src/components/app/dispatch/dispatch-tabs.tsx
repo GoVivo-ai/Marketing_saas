@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Users, CalendarClock, LifeBuoy } from "lucide-react";
+import { Users, CalendarClock, LifeBuoy, PlugZap } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const TABS = [
   { href: "/dispatch", label: "Drivers", icon: Users, match: (p: string) => p === "/dispatch" || p.startsWith("/dispatch/drivers") },
   { href: "/dispatch/trips", label: "Trips", icon: CalendarClock, match: (p: string) => p.startsWith("/dispatch/trips") },
   { href: "/dispatch/covers", label: "Absences & covers", icon: LifeBuoy, match: (p: string) => p.startsWith("/dispatch/covers") },
+  { href: "/dispatch/connector", label: "Portal connector", icon: PlugZap, match: (p: string) => p.startsWith("/dispatch/connector") },
 ];
 
 export function DispatchTabs() {

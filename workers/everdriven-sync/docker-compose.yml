@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      MODE: ${MODE:-loop}
+      MODE: ${MODE:-agent}
     volumes:
       - ./data:/data
     shm_size: "1gb"

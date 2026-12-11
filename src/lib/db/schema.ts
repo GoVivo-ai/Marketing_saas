@@ -1102,6 +1102,90 @@ export const tripUploads = pgTable(
 );
 
 /**
+ * A client's connection to a transport portal (today: EverDriven). The portal
+ * has no API and blocks datacenter IPs, so a connector on a Vivo-controlled
+ * machine does the fetching; it authenticates with this row's token (only the
+ * SHA-256 is stored) and the token alone says which workspace it feeds.
+ * Schedule and window live here so they're changed from Martech, not on the
+ * machine. last_seen_at/agent_state are the connector's heartbeat.
+ */
+export const portalConnections = pgTable(
+  "portal_connections",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    provider: text("provider").notNull().default("everdriven"),
+    tokenHash: text("token_hash").notNull(),
+    tokenPreview: text("token_preview").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    intervalMinutes: integer("interval_minutes").notNull().default(10),
+    windowStartHour: integer("window_start_hour").notNull().default(5),
+    windowEndHour: integer("window_end_hour").notNull().default(19),
+    timezone: text("timezone").notNull().default("America/Los_Angeles"),
+    lastSeenAt: timestamp("last_seen_at"),
+    /** ok | login_required | portal_changed | error — as the connector reports it. */
+    agentState: text("agent_state"),
+    agentError: text("agent_error"),
+    agentVersion: text("agent_version"),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("portal_connection_unique").on(t.workspaceId, t.provider),
+    uniqueIndex("portal_connection_token_unique").on(t.tokenHash),
+  ],
+);
+
+/**
+ * One fetch from the portal: requested by the schedule or by someone's
+ * "Refresh" button, claimed by the connector, finished with the ingest result
+ * or the reason it failed. The raw CSV is kept (30 days) only when it differs
+ * from the previous one, for audit and re-processing.
+ */
+export const portalSyncs = pgTable(
+  "portal_syncs",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => portalConnections.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    /** schedule | manual */
+    trigger: text("trigger").notNull(),
+    requestedById: text("requested_by_id").references(() => users.id, { onDelete: "set null" }),
+    /** pending | running | done | failed */
+    status: text("status").notNull().default("pending"),
+    requestedAt: timestamp("requested_at").notNull().defaultNow(),
+    startedAt: timestamp("started_at"),
+    finishedAt: timestamp("finished_at"),
+    result: jsonb("result").$type<PortalSyncResult>(),
+    error: text("error"),
+    fileHash: text("file_hash"),
+    rawCsv: text("raw_csv"),
+  },
+  (t) => [
+    index("portal_sync_connection_idx").on(t.connectionId, t.requestedAt),
+    index("portal_sync_status_idx").on(t.connectionId, t.status),
+  ],
+);
+
+export type PortalSyncResult = {
+  parsed: number;
+  inserted: number;
+  statusChanges: number;
+  declined: number;
+  removed: number;
+  newDrivers: number;
+  unmatched: number;
+  unchanged?: boolean;
+};
+
+/**
  * One inbound lead webhook per workspace. The token is the whole credential:
  * it lives in the URL an admin copies out of Settings → Connections and
  * pastes into whatever tool posts leads (a website form, a hiring portal,

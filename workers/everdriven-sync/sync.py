@@ -1,33 +1,38 @@
 """EverDriven schedule connector for Martech.
 
-Pulls the "all runs" CSV from the EverDriven Service Provider portal and hands
-it to Martech's /upload-schedule endpoint. Martech owns everything downstream
-(history, reminders, alerts); this worker only fetches the file.
+Downloads the "all runs" CSV from the EverDriven Service Provider portal and
+hands it to Martech. Martech owns everything else: WHEN to download (each
+client's schedule and window live in Martech → Dispatch → Portal connector),
+the history, the alerts. This worker only fetches the file when told to.
 
 Why a worker at all: EverDriven has no provider API, and its login (Microsoft
 Azure AD B2C) rejects datacenter IPs, so the fetch has to run from a machine
 on a residential/office connection. It runs in Docker on a Vivo-controlled
 host — never on an employee's computer.
 
-Design (inherited from the dispatch bot's proven office-PC sync): a PERSISTENT
-browser profile. A person signs in once through a remote view of the browser
-(`login` mode); scheduled runs reuse that session. The worker never stores or
-types the EverDriven password.
+How it talks to Martech (token in `Authorization: Bearer`, which also says
+which client this connector feeds):
+    POST /api/connectors/everdriven/poll    every ~20 s: heartbeat + "anything to do?"
+    POST /api/connectors/everdriven/runs    the CSV for the job it was given
+    POST /api/connectors/everdriven/report  why a job couldn't be done
+
+Session: a PERSISTENT browser profile. A person signs in once through a
+remote view of the browser (`login` mode); downloads reuse that session. The
+worker never stores or types the EverDriven password.
 
 Modes:
     python sync.py login   # headed browser on the virtual display; a person signs
                            # in through noVNC. Saves the session once the schedule
-                           # table is visible.
-    python sync.py once    # one fetch + upload, then exit
-    python sync.py loop    # fetch every SYNC_EVERY_MINUTES inside the PT window
+                           # table is visible. (Stop the agent container first.)
+    python sync.py agent   # default: poll Martech and run the downloads it asks for
+    python sync.py once    # one download + upload right now, then exit (testing)
+    python sync.py fetch   # internal: download only (used by agent/once in a subprocess)
 
 Config (environment):
-    UPLOAD_URL           e.g. https://platform.govivo.ai
-    UPLOAD_PASSWORD      must match Martech's DISPATCH_UPLOAD_PASSWORD
-    SYNC_EVERY_MINUTES   default 10
-    WINDOW_START_HOUR    default 5   (America/Los_Angeles)
-    WINDOW_END_HOUR      default 19  (America/Los_Angeles, exclusive)
+    MARTECH_URL          e.g. https://platform.govivo.ai
+    CONNECTOR_TOKEN      from Martech → Dispatch → Portal connector
     DATA_DIR             default /data (profile, status.json, last_runs.csv)
+    FETCH_MAX_SECONDS    default 360 (a stuck browser is killed after this)
 """
 from __future__ import annotations
 
@@ -49,7 +54,9 @@ DATA_DIR = pathlib.Path(os.environ.get("DATA_DIR", "/data"))
 PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
-EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD = 0, 2, 3, 4, 5
+EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
+VERSION = "2.0.0"
+LAST_CSV = DATA_DIR / "last_runs.csv"
 
 
 def log(msg: str) -> None:
@@ -182,7 +189,7 @@ def fetch_csv() -> tuple[int, bytes]:
                     log("Session expired: the portal is asking for a sign-in. Run login mode.")
                     return EXIT_NEEDS_LOGIN, b""
                 log(f"Schedule did not load in time (url={page.url!r}).")
-                return EXIT_EMPTY, b""
+                return EXIT_NOT_LOADED, b""
 
             dl = page.locator('button[aria-label*="Download all runs" i], button:has-text("Download all runs")')
             end = time.time() + 75
@@ -191,7 +198,7 @@ def fetch_csv() -> tuple[int, bytes]:
             if dl.count() == 0:
                 page.screenshot(path=str(DATA_DIR / "debug_last.png"), full_page=True)
                 log("No 'Download all runs' button (likely no runs today).")
-                return EXIT_EMPTY, b""
+                return EXIT_NO_RUNS, b""
 
             # Select every status so cancelled/no-show trips come along too. The
             # current portal already exports every status by default and has no
@@ -222,83 +229,132 @@ def fetch_csv() -> tuple[int, bytes]:
     return EXIT_OK, data
 
 
-def upload(data: bytes) -> int:
+# ── talking to Martech ───────────────────────────────────────────────────────
+def _config() -> tuple[str, str] | None:
+    url = os.environ.get("MARTECH_URL", "").rstrip("/")
+    token = os.environ.get("CONNECTOR_TOKEN", "").strip()
+    if not url or not token:
+        log("ERROR: MARTECH_URL and CONNECTOR_TOKEN are required.")
+        return None
+    return url, token
+
+
+def api(path: str, timeout: int = 30, **kw):
     import requests
 
-    url = os.environ.get("UPLOAD_URL", "").rstrip("/")
-    pw = os.environ.get("UPLOAD_PASSWORD", "")
-    resp = requests.post(f"{url}/upload-schedule", data={"password": pw},
-                         files={"file": ("runs.csv", data, "text/csv")}, timeout=120)
-    summary = re.sub(r"<[^>]+>", " ", resp.text)
-    summary = " ".join(summary.split())[-200:]
-    log(f"Upload HTTP {resp.status_code}: {summary}")
-    return EXIT_OK if resp.status_code == 200 else EXIT_UPLOAD
+    url, token = _config()  # type: ignore[misc]
+    return requests.post(f"{url}/api/connectors/everdriven/{path}",
+                         headers={"Authorization": f"Bearer {token}"}, timeout=timeout, **kw)
+
+
+# What each download outcome means to Martech: (agent state, message).
+FAILURES = {
+    EXIT_NEEDS_LOGIN: ("login_required", "The portal asked for a sign-in: the saved session expired."),
+    EXIT_NOT_LOADED: ("error", "The portal's schedule page didn't load in time."),
+    EXIT_NO_RUNS: ("ok", "The portal lists no runs for today."),
+    EXIT_EMPTY: ("error", "The portal returned an empty file."),
+}
+
+
+def download() -> int:
+    """Runs `fetch` in its own process so a stuck browser is killed, not the agent."""
+    max_run = int(os.environ.get("FETCH_MAX_SECONDS", "360"))
+    try:
+        return subprocess.run([sys.executable, __file__, "fetch"], timeout=max_run, check=False).returncode
+    except subprocess.TimeoutExpired:
+        log(f"Download exceeded {max_run}s and was killed.")
+        return EXIT_NOT_LOADED
+
+
+def deliver(sync_id: str | None) -> tuple[str, str | None]:
+    """Uploads last_runs.csv for the job. Returns the agent state to report next."""
+    data = LAST_CSV.read_bytes() if LAST_CSV.exists() else b""
+    try:
+        resp = api("runs", timeout=300, data={"syncId": sync_id or ""},
+                   files={"file": ("runs.csv", data, "text/csv")})
+    except Exception as exc:  # network: Martech will time the job out
+        log(f"Upload failed: {exc}")
+        return "error", f"Upload to Martech failed: {exc}"
+    if resp.status_code == 200:
+        log(f"Delivered: {resp.json().get('result')}")
+        return "ok", None
+    log(f"Upload HTTP {resp.status_code}: {resp.text[:200]}")
+    return "error", f"Martech answered HTTP {resp.status_code}"
+
+
+def run_job(sync_id: str | None) -> tuple[str, str | None]:
+    code = download()
+    now = dt.datetime.now(PT).isoformat()
+    if code == EXIT_OK:
+        state, error = deliver(sync_id)
+        if state == "ok":
+            write_status(session="ok", last_success=now, last_result="ok", consecutive_failures=0)
+        else:
+            write_status(last_attempt=now, last_result="upload_failed")
+        return state, error
+    state, error = FAILURES.get(code, ("error", f"Download failed (exit {code})."))
+    try:
+        api("report", json={"syncId": sync_id, "state": state, "error": error})
+    except Exception as exc:
+        log(f"Couldn't report the failure: {exc}")
+    write_status(last_attempt=now, last_result=state,
+                 **({"session": "expired"} if code == EXIT_NEEDS_LOGIN else {}))
+    return state, (None if state == "ok" else error)
 
 
 def run_once() -> int:
-    if not os.environ.get("UPLOAD_URL") or not os.environ.get("UPLOAD_PASSWORD"):
-        log("ERROR: UPLOAD_URL and UPLOAD_PASSWORD are required.")
+    if not _config():
         return EXIT_CONFIG
+    state, _ = run_job(None)
+    return EXIT_OK if state == "ok" else EXIT_UPLOAD
+
+
+def run_fetch() -> int:
     code, data = fetch_csv()
-    if code == EXIT_OK:
-        if len(data) < 20:
-            log("Downloaded file looks empty; not uploading.")
-            code = EXIT_EMPTY
-        else:
-            code = upload(data)
-    now = dt.datetime.now(PT).isoformat()
-    if code == EXIT_OK:
-        write_status(session="ok", last_success=now, last_result="ok", consecutive_failures=0)
-    else:
-        prev = 0
-        try:
-            prev = int(json.loads(STATUS_FILE.read_text()).get("consecutive_failures", 0))
-        except Exception:
-            pass
-        write_status(last_attempt=now, consecutive_failures=prev + 1,
-                     last_result={EXIT_NEEDS_LOGIN: "needs_login", EXIT_EMPTY: "no_data",
-                                  EXIT_UPLOAD: "upload_failed", EXIT_CONFIG: "config"}.get(code, f"exit_{code}"),
-                     **({"session": "expired"} if code == EXIT_NEEDS_LOGIN else {}))
+    if code == EXIT_OK and len(data) < 20:
+        log("Downloaded file looks empty.")
+        return EXIT_EMPTY
     return code
 
 
-# ── loop ─────────────────────────────────────────────────────────────────────
-def in_window(now: dt.datetime) -> bool:
-    start = int(os.environ.get("WINDOW_START_HOUR", "5"))
-    end = int(os.environ.get("WINDOW_END_HOUR", "19"))
-    return start <= now.hour < end
-
-
-def run_loop() -> int:
-    every = max(5, int(os.environ.get("SYNC_EVERY_MINUTES", "10")))
-    max_run = int(os.environ.get("SYNC_MAX_SECONDS", "360"))
-    log(f"Loop started: every {every} min, {os.environ.get('WINDOW_START_HOUR', '5')}-"
-        f"{os.environ.get('WINDOW_END_HOUR', '19')} PT.")
+# ── agent ────────────────────────────────────────────────────────────────────
+def run_agent() -> int:
+    if not _config():
+        return EXIT_CONFIG
+    log(f"Agent v{VERSION} started; Martech decides when to download.")
+    state, error = "ok", None
+    pause = 20
     while True:
-        now = dt.datetime.now(PT)
-        if in_window(now):
-            # Each run in its own process: a stuck browser is killed by the
-            # timeout instead of freezing the loop.
-            try:
-                subprocess.run([sys.executable, __file__, "once"], timeout=max_run, check=False)
-            except subprocess.TimeoutExpired:
-                log(f"Run exceeded {max_run}s and was killed.")
-                write_status(last_attempt=dt.datetime.now(PT).isoformat(), last_result="timeout")
-        # Sleep to the next slot boundary (…:00, …:10, …:20 for every=10).
-        now = dt.datetime.now(PT)
-        nxt = (now.replace(second=0, microsecond=0)
-               + dt.timedelta(minutes=every - now.minute % every))
-        time.sleep(max(30, (nxt - now).total_seconds()))
+        try:
+            resp = api("poll", timeout=20, json={"state": state, "error": error, "version": VERSION})
+            if resp.status_code == 401:
+                log("Martech rejected the token (replaced or revoked?). Retrying in 5 min.")
+                time.sleep(300)
+                continue
+            body = resp.json()
+            pause = int(body.get("pollSeconds") or 20)
+            job = body.get("job")
+        except Exception as exc:
+            log(f"Can't reach Martech: {exc}")
+            time.sleep(60)
+            continue
+        if job:
+            log(f"Job {job.get('id')} ({job.get('trigger')}): downloading.")
+            state, error = run_job(job.get("id"))
+            continue  # poll right away: reports the new state, maybe a queued refresh
+        time.sleep(pause)
 
 
 def main() -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    mode = sys.argv[1].lower() if len(sys.argv) > 1 else "loop"
+    mode = sys.argv[1].lower() if len(sys.argv) > 1 else "agent"
     if mode == "login":
         return run_login()
     if mode == "once":
         return run_once()
-    return run_loop()
+    if mode == "fetch":
+        return run_fetch()
+    return run_agent()
 
 
 if __name__ == "__main__":

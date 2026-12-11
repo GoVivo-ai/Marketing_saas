@@ -101,6 +101,10 @@ function subscribeCollapsed(cb: () => void) {
 // Agents only work their leads: the Contact module.
 const AGENT_HREFS = new Set(["/leads", "/leads/queue", "/leads/pipeline"]);
 
+// Modules still in development (see DEV_MODULES in lib/permissions): shown
+// only to developers on the preview list, with a "dev" tag.
+const DEV_HREFS = new Set(["/dispatch"]);
+
 // The dispatch team only works the Operations module.
 const OPERATIONS_HREFS = new Set(["/dispatch"]);
 
@@ -210,6 +214,14 @@ export function AppSidebar({
     >
       <Icon className="h-4 w-4" />
       {label}
+      {DEV_HREFS.has(href) && (
+        <span
+          title="In development: only visible to developers"
+          className="ml-auto rounded border border-amber-400/40 bg-amber-400/10 px-1.5 py-px font-mono text-[10px] font-semibold uppercase leading-4 tracking-wide text-amber-300"
+        >
+          dev
+        </span>
+      )}
     </Link>
   );
 
@@ -242,7 +254,7 @@ export function AppSidebar({
         <WorkspaceSwitcher workspaces={workspaces} activeId={activeWorkspaceId} />
       </div>
 
-      <nav className="flex-1 space-y-2 overflow-y-auto px-3 py-2">
+      <nav className="rail-scroll flex-1 space-y-2 overflow-y-auto px-3 py-2">
         {groups.map((g) => {
           const open = !folded.has(g.label);
           return (

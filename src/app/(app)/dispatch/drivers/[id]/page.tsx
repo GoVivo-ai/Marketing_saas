@@ -2,7 +2,10 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import {
+  ArrowDownLeft,
   ArrowLeft,
+  ArrowUpRight,
+  PhoneMissed,
   CalendarX2,
   ClipboardCheck,
   LifeBuoy,
@@ -27,6 +30,11 @@ import { DriverFormDialog } from "@/components/app/dispatch/driver-form-dialog";
 import { DriverNoteForm } from "@/components/app/dispatch/driver-note-form";
 import { CoverFormDialog } from "@/components/app/dispatch/cover-form-dialog";
 import { EligibilityBadge, StatusBadge, TripStatusBadge } from "@/components/app/dispatch/badges";
+import { MessageStatus, INTENT_LABEL } from "@/components/app/dispatch/messaging/bits";
+import { TextDriverDialog } from "@/components/app/dispatch/messaging/text-driver-dialog";
+import { TextingFlags } from "@/components/app/dispatch/messaging/texting-flags";
+import { KIND_LABEL } from "@/lib/dispatch/messaging/config";
+import { getMessagingSetup } from "@/lib/dispatch/messaging/data";
 
 export const dynamic = "force-dynamic";
 
@@ -48,7 +56,35 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-function TimelineEntry({ item }: { item: TimelineItem }) {
+function TimelineEntry({ item, tz }: { item: TimelineItem; tz: string }) {
+  if (item.type === "message") {
+    const incoming = item.direction === "in";
+    const Icon = item.channel === "call" ? PhoneMissed : incoming ? ArrowDownLeft : ArrowUpRight;
+    const intent = item.intent ? INTENT_LABEL[item.intent] : "";
+    return (
+      <li className="relative flex gap-3 pb-5">
+        <span
+          className={`mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full border bg-background ${incoming ? "text-sky-600 dark:text-sky-400" : "text-muted-foreground"}`}
+        >
+          <Icon className="h-3.5 w-3.5" />
+        </span>
+        <div className="min-w-0 flex-1 text-sm">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-medium">
+              {KIND_LABEL[item.kind] ?? item.kind}
+              {intent ? ` · ${intent}` : ""}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }).format(item.at)}
+              {item.author ? ` · ${item.author}` : ""}
+            </span>
+            {!incoming && item.status !== "sent" && <MessageStatus status={item.status} error={item.error} />}
+          </div>
+          {item.body && <p className="line-clamp-4 whitespace-pre-wrap text-muted-foreground">{item.body}</p>}
+        </div>
+      </li>
+    );
+  }
   if (item.type === "cover") {
     const absent = item.role === "absent";
     return (
@@ -107,7 +143,8 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
   const profile = await getDriverProfile(active.id, id);
   if (!profile) notFound();
   const { driver, lead, timeline, trips, stats, today } = profile;
-  const session = await auth();
+  const [session, setup] = await Promise.all([auth(), getMessagingSetup(active.id)]);
+  const tz = setup.settings.timezone;
   const eq = driver.equipment ?? {};
   const upcoming = trips.filter((t) => t.tripDate >= today);
   const recent = trips.filter((t) => t.tripDate < today);
@@ -137,6 +174,9 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <CallDriverButton driverId={driver.id} phone={driver.phone} label={`Call ${driver.name.split(" ")[0]}`} />
+          {driver.phone && (
+            <TextDriverDialog driver={{ id: driver.id, name: driver.name, mdd: driver.mdd, area: driver.area }} />
+          )}
           <CoverFormDialog
             today={today}
             userName={session?.user?.name ?? ""}
@@ -171,7 +211,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
               {timeline.length ? (
                 <ol className="relative before:absolute before:top-2 before:bottom-6 before:left-3.5 before:w-px before:bg-border">
                   {timeline.map((item) => (
-                    <TimelineEntry key={`${item.type}-${item.id}-${"role" in item ? item.role : ""}`} item={item} />
+                    <TimelineEntry key={`${item.type}-${item.id}-${"role" in item ? item.role : ""}`} item={item} tz={tz} />
                   ))}
                 </ol>
               ) : (
@@ -252,6 +292,15 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
                     : null}
                 </Row>
               </dl>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Texting</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <TextingFlags driverId={driver.id} closeNudge={driver.closeNudge} smsOptOut={driver.smsOptOut} />
             </CardContent>
           </Card>
 

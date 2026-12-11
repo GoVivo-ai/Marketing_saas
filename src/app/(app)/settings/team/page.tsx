@@ -1,6 +1,6 @@
 import { formatDistanceToNow } from "date-fns";
 import { and, eq } from "drizzle-orm";
-import { Building2, UserPlus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { db, schema } from "@/lib/db";
 import { getWorkspaceContext } from "@/lib/data";
 import {
@@ -26,12 +26,10 @@ import {
 } from "@/components/app/org-forms";
 import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  SettingsPageHeader,
+  SettingsSection,
+  StatusPill,
+} from "@/components/app/settings/settings-ui";
 import { Badge } from "@/components/ui/badge";
 import { RoleMatrix } from "@/components/app/role-matrix";
 
@@ -54,12 +52,10 @@ export default async function TeamPage() {
 
   if (!isPlatformAdmin(role)) {
     return (
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Clients & Team</h1>
-        <p className="text-sm text-muted-foreground">
-          Only agency admins can manage workspaces and user accounts.
-        </p>
-      </div>
+      <SettingsPageHeader
+        title="Clients & Team"
+        description="Only agency admins can manage workspaces and user accounts."
+      />
     );
   }
 
@@ -98,144 +94,117 @@ export default async function TeamPage() {
     workspacesByUser.set(m.userId, list);
   }
 
+  const activeWorkspaces = workspaces.filter((w) => w.isActive);
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Clients & Team</h1>
-        <p className="text-sm text-muted-foreground">
-          Create a workspace per client, then create the user accounts that can
-          access it. Temporary passwords are shown once — share them securely.
-        </p>
-      </div>
+    <>
+      <SettingsPageHeader
+        title="Clients & Team"
+        description="One workspace per client of Vivo, and the accounts that can reach it. Temporary passwords are shown once — share them securely."
+      />
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <Building2 className="h-4 w-4 text-primary" />
-              Client workspaces
-            </CardTitle>
-            <CardDescription>
-              Each client of Vivo gets one workspace. Deactivating hides it
-              everywhere without deleting its data.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {workspaces.map((ws) => (
-              <div
-                key={ws.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: ws.accentColor ?? "#04d98b" }}
-                  />
-                  <div>
-                    <p className="text-sm font-medium">{ws.name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {ws.slug}
-                      {ws.industry ? ` · ${ws.industry}` : ""}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Badge variant={connectedIds.has(ws.id) ? "default" : "secondary"}>
-                    {connectedIds.has(ws.id) ? "Connected" : "Not connected"}
-                  </Badge>
-                  {!ws.isActive && <Badge variant="destructive">Inactive</Badge>}
-                  <form action={setWorkspaceActive}>
-                    <input type="hidden" name="workspaceId" value={ws.id} />
-                    <input type="hidden" name="isActive" value={String(!ws.isActive)} />
-                    <Button variant="ghost" size="sm" type="submit">
-                      {ws.isActive ? "Deactivate" : "Reactivate"}
-                    </Button>
-                  </form>
-                  <DeleteWorkspaceButton workspaceId={ws.id} name={ws.name} />
-                </div>
-              </div>
-            ))}
-
-            <div className="border-t pt-4">
-              <p className="mb-3 text-sm font-medium">New workspace</p>
-              <CreateWorkspaceForm />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <UserPlus className="h-4 w-4 text-primary" />
-              User accounts
-            </CardTitle>
-            <CardDescription>
-              Client users only see their assigned workspace. Agency accounts
-              see every client.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {users.map((u) => (
-              <div
-                key={u.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
-              >
-                <div>
-                  <p className="text-sm font-medium">{u.name}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {u.email} · added{" "}
-                    {formatDistanceToNow(u.createdAt, { addSuffix: true })}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {u.id === me!.id ||
-                  (u.role === "developer" && role !== "developer") ? (
-                    <Badge variant={u.role === "client" ? "secondary" : "default"}>
-                      {roleLabel[u.role] ?? u.role}
-                    </Badge>
-                  ) : (
-                    <UserRoleSelect
-                      userId={u.id}
-                      role={u.role}
-                      options={[
-                        { value: "client", label: "Client" },
-                        { value: "agency_member", label: "Agency" },
-                        { value: "operations", label: "Operations" },
-                        { value: "agency_admin", label: "Admin" },
-                        // Granting developer stays developer-only.
-                        ...(role === "developer"
-                          ? [{ value: "developer", label: "Developer" }]
-                          : []),
-                      ]}
-                    />
-                  )}
-                  {u.role === "client" && (
-                    <span className="text-xs text-muted-foreground">
-                      {(workspacesByUser.get(u.id) ?? ["No workspace"]).join(", ")}
-                    </span>
-                  )}
-                  <ResetPasswordButton userId={u.id} />
-                  {u.id !== me!.id && (
-                    <DeleteUserButton userId={u.id} name={u.name} />
-                  )}
-                </div>
-              </div>
-            ))}
-
-            <div className="border-t pt-4">
-              <p className="mb-3 text-sm font-medium">New account</p>
-              <CreateUserForm
-                workspaces={workspaces
-                  .filter((w) => w.isActive)
-                  .map((w) => ({ id: w.id, name: w.name }))}
+      <SettingsSection
+        title="Client workspaces"
+        description="Deactivating hides a workspace everywhere without deleting its data."
+        aside={<span className="text-xs text-muted-foreground tabular-nums">{activeWorkspaces.length} active</span>}
+      >
+        <ul className="divide-y">
+          {workspaces.map((ws) => (
+            <li key={ws.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+              <span
+                className="size-2.5 shrink-0 rounded-full ring-2 ring-background"
+                style={{ backgroundColor: ws.accentColor ?? "#04d98b" }}
+                aria-hidden
               />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+              <div className="min-w-0 flex-1 basis-40">
+                <p className={ws.isActive ? "truncate text-sm font-medium" : "truncate text-sm font-medium text-muted-foreground"}>
+                  {ws.name}
+                </p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {ws.slug}
+                  {ws.industry ? ` · ${ws.industry}` : ""}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!ws.isActive ? (
+                  <StatusPill tone="off">Inactive</StatusPill>
+                ) : connectedIds.has(ws.id) ? (
+                  <StatusPill tone="ok">Ads connected</StatusPill>
+                ) : (
+                  <StatusPill tone="off">No ad account</StatusPill>
+                )}
+                <form action={setWorkspaceActive}>
+                  <input type="hidden" name="workspaceId" value={ws.id} />
+                  <input type="hidden" name="isActive" value={String(!ws.isActive)} />
+                  <Button variant="ghost" size="sm" type="submit" className="text-muted-foreground">
+                    {ws.isActive ? "Deactivate" : "Reactivate"}
+                  </Button>
+                </form>
+                <DeleteWorkspaceButton workspaceId={ws.id} name={ws.name} />
+              </div>
+            </li>
+          ))}
+        </ul>
+        <AddDisclosure label="New workspace">
+          <CreateWorkspaceForm />
+        </AddDisclosure>
+      </SettingsSection>
+
+      <SettingsSection
+        title="User accounts"
+        description="Client users only see the workspace they're assigned to. Agency accounts see every client."
+        aside={<span className="text-xs text-muted-foreground tabular-nums">{users.length} {users.length === 1 ? "account" : "accounts"}</span>}
+      >
+        <ul className="divide-y">
+          {users.map((u) => (
+            <li key={u.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+              <Initials name={u.name} />
+              <div className="min-w-0 flex-1 basis-48">
+                <p className="truncate text-sm font-medium">
+                  {u.name}
+                  {u.id === me!.id && <span className="ml-1.5 text-xs font-normal text-muted-foreground">(you)</span>}
+                </p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {u.email}
+                  {u.role === "client" && (
+                    <> · {(workspacesByUser.get(u.id) ?? ["No workspace"]).join(", ")}</>
+                  )}
+                  {" · added "}
+                  {formatDistanceToNow(u.createdAt, { addSuffix: true })}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {u.id === me!.id || (u.role === "developer" && role !== "developer") ? (
+                  <Badge variant={u.role === "client" ? "secondary" : "default"}>
+                    {roleLabel[u.role] ?? u.role}
+                  </Badge>
+                ) : (
+                  <UserRoleSelect
+                    userId={u.id}
+                    role={u.role}
+                    options={[
+                      { value: "client", label: "Client" },
+                      { value: "agency_member", label: "Agency" },
+                      { value: "operations", label: "Operations" },
+                      { value: "agency_admin", label: "Admin" },
+                      // Granting developer stays developer-only.
+                      ...(role === "developer" ? [{ value: "developer", label: "Developer" }] : []),
+                    ]}
+                  />
+                )}
+                <ResetPasswordButton userId={u.id} />
+                {u.id !== me!.id && <DeleteUserButton userId={u.id} name={u.name} />}
+              </div>
+            </li>
+          ))}
+        </ul>
+        <AddDisclosure label="New account">
+          <CreateUserForm workspaces={activeWorkspaces.map((w) => ({ id: w.id, name: w.name }))} />
+        </AddDisclosure>
+      </SettingsSection>
 
       <RoleMatrix />
-    </div>
+    </>
   );
 }
 
@@ -249,12 +218,7 @@ const wsRoleLabel: Record<string, string> = {
 async function ClientTeam({ userId }: { userId: string }) {
   const { active } = await getWorkspaceContext();
   if (!active) {
-    return (
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Team</h1>
-        <p className="text-sm text-muted-foreground">No workspace assigned.</p>
-      </div>
-    );
+    return <SettingsPageHeader title="Team" description="No workspace assigned." />;
   }
 
   await requireFullAccess(active.id);
@@ -277,42 +241,34 @@ async function ClientTeam({ userId }: { userId: string }) {
     );
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">
-          {active.name} — Team
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          {canManage
-            ? "Manage the users that can access your organization. Agents only see Leads, Contact Queue and Pipeline."
-            : "Users in your organization. Only supervisors and admins can manage them."}
-        </p>
-      </div>
+    <>
+      <SettingsPageHeader
+        title="Team"
+        description={
+          canManage
+            ? `The people who can use ${active.name}. Agents only see Leads, Contact Queue and Pipeline. Temporary passwords are shown once — share them securely.`
+            : `The people who can use ${active.name}. Only supervisors and admins can manage them.`
+        }
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <UserPlus className="h-4 w-4 text-primary" />
-            Users
-          </CardTitle>
-          <CardDescription>
-            Temporary passwords are shown once — share them securely.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
+      <SettingsSection
+        title="Users"
+        aside={<span className="text-xs text-muted-foreground tabular-nums">{members.length} {members.length === 1 ? "user" : "users"}</span>}
+      >
+        <ul className="divide-y">
           {members.map((u) => (
-            <div
-              key={u.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
-            >
-              <div>
-                <p className="text-sm font-medium">{u.name}</p>
-                <p className="text-xs text-muted-foreground">
-                  {u.email} · added{" "}
-                  {formatDistanceToNow(u.createdAt, { addSuffix: true })}
+            <li key={u.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+              <Initials name={u.name} />
+              <div className="min-w-0 flex-1 basis-48">
+                <p className="truncate text-sm font-medium">
+                  {u.name}
+                  {u.id === userId && <span className="ml-1.5 text-xs font-normal text-muted-foreground">(you)</span>}
+                </p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {u.email} · added {formatDistanceToNow(u.createdAt, { addSuffix: true })}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <Badge variant={u.wsRole === "agent" ? "secondary" : "default"}>
                   {wsRoleLabel[u.wsRole] ?? u.wsRole}
                 </Badge>
@@ -326,27 +282,55 @@ async function ClientTeam({ userId }: { userId: string }) {
                       wsRole={u.wsRole}
                     />
                     <ResetOrgPasswordButton workspaceId={active.id} userId={u.id} />
-                    <DeleteOrgUserButton
-                      workspaceId={active.id}
-                      userId={u.id}
-                      name={u.name}
-                    />
+                    <DeleteOrgUserButton workspaceId={active.id} userId={u.id} name={u.name} />
                   </>
                 )}
               </div>
-            </div>
+            </li>
           ))}
-
-          {canManage && (
-            <div className="border-t pt-4">
-              <p className="mb-3 text-sm font-medium">New user</p>
-              <CreateOrgUserForm workspaceId={active.id} />
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        </ul>
+        {canManage && (
+          <AddDisclosure label="New user">
+            <CreateOrgUserForm workspaceId={active.id} />
+          </AddDisclosure>
+        )}
+      </SettingsSection>
 
       <RoleMatrix />
-    </div>
+    </>
+  );
+}
+
+/** Two letters on a soft tile: enough to scan a list of people by eye. */
+function Initials({ name }: { name: string }) {
+  const letters = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join("");
+  return (
+    <span
+      aria-hidden
+      className="grid size-8 shrink-0 place-items-center rounded-full bg-primary/8 text-xs font-semibold text-primary"
+    >
+      {letters || "?"}
+    </span>
+  );
+}
+
+/**
+ * "Add" form folded under the list it adds to: the list stays the first
+ * thing you see, the form is one click away.
+ */
+function AddDisclosure({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <details className="group bg-muted/20">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3 text-sm font-medium text-primary transition-colors duration-150 select-none hover:bg-muted/50 [&::-webkit-details-marker]:hidden">
+        <Plus className="h-4 w-4 transition-transform duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] group-open:rotate-45" />
+        {label}
+      </summary>
+      <div className="border-t px-5 py-5">{children}</div>
+    </details>
   );
 }

@@ -124,6 +124,7 @@ export async function saveWorkspaceScoringCriteria(
   revalidatePath("/leads/queue");
   revalidatePath("/leads/queue/scoring");
   revalidatePath("/settings/general");
+  revalidatePath("/settings/workspace");
   return {
     success: qualificationCriteria
       ? "Workspace scoring criteria saved. New leads use it from now on."

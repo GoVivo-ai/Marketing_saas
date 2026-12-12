@@ -13,7 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { issueConnectorToken, updateConnectorSchedule } from "@/lib/actions/portal-connector";
+import { Input } from "@/components/ui/input";
+import { issueConnectorToken, updateConnectorAlerts, updateConnectorSchedule } from "@/lib/actions/portal-connector";
 
 /** Creates the connection or replaces its token; shows the new token exactly once. */
 export function IssueTokenButton({ hasToken, appUrl }: { hasToken: boolean; appUrl: string }) {
@@ -156,5 +157,66 @@ export function ScheduleForm({
         </Button>
       )}
     </form>
+  );
+}
+
+/** Slack channel told when the connector stops working and when it recovers. */
+export function AlertsForm({ configured, canManage }: { configured: boolean; canManage: boolean }) {
+  const router = useRouter();
+  const [url, setUrl] = useState("");
+  const [pending, start] = useTransition();
+  const run = (extra: Record<string, string>) =>
+    start(async () => {
+      const fd = new FormData();
+      fd.set("slackWebhookUrl", url);
+      for (const [k, v] of Object.entries(extra)) fd.set(k, v);
+      const res = await updateConnectorAlerts(fd);
+      if (!res.ok) return void toast.error(res.message);
+      toast.success(res.message);
+      if (!extra.test) {
+        setUrl("");
+        router.refresh();
+      }
+    });
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm">
+        {configured ? (
+          <span className="font-medium text-emerald-700 dark:text-emerald-400">On · posting to Slack</span>
+        ) : (
+          <span className="text-muted-foreground">Off</span>
+        )}
+      </p>
+      {canManage && (
+        <>
+          <Input
+            type="url"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder={configured ? "Paste a new URL to change it" : "https://hooks.slack.com/services/…"}
+            disabled={pending}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="text-xs text-muted-foreground">
+            In Slack: Apps → Incoming Webhooks → pick the channel → copy the URL.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={pending || !url} onClick={() => run({})}>
+              Save
+            </Button>
+            <Button size="sm" variant="outline" disabled={pending || (!url && !configured)} onClick={() => run({ test: "1" })}>
+              Send test
+            </Button>
+            {configured && (
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run({ clear: "1" })}>
+                Turn off
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

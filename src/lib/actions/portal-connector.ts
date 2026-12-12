@@ -9,6 +9,7 @@ import { canUseDispatch, currentUser, isPlatformAdmin } from "@/lib/permissions"
 import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
 import { MANUAL_COOLDOWN_MS, isOnline } from "@/lib/dispatch/connector";
 import { mintToken } from "@/lib/dispatch/connector";
+import { isSlackWebhookUrl, sendTestAlert } from "@/lib/dispatch/connector-alerts";
 
 type Fail = { ok: false; message: string };
 
@@ -91,6 +92,55 @@ export async function updateConnectorSchedule(formData: FormData): Promise<{ ok:
     .where(eq(schema.portalConnections.id, conn.id));
   revalidate();
   return { ok: true };
+}
+
+// ── alerts ───────────────────────────────────────────────────────────────────
+
+/**
+ * Sets or clears the Slack channel told when the connector stops working.
+ * With `test`, posts a sample message to the URL given (or the saved one) instead.
+ */
+export async function updateConnectorAlerts(formData: FormData): Promise<{ ok: true; message: string } | Fail> {
+  const g = await guard({ manage: true });
+  if (!g.ok) return g;
+  const conn = await connectionOf(g.workspaceId);
+  if (!conn) return { ok: false, message: "Set up the connector first." };
+
+  const typed = String(formData.get("slackWebhookUrl") ?? "").trim();
+  if (typed && !isSlackWebhookUrl(typed))
+    return { ok: false, message: "That doesn't look like a Slack incoming webhook URL (https://hooks.slack.com/services/…)." };
+
+  if (formData.get("test") === "1") {
+    const url = typed || conn.alertSlackWebhookUrl;
+    if (!url) return { ok: false, message: "Paste a Slack webhook URL first." };
+    const [ws] = await db()
+      .select({ name: schema.workspaces.name })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, g.workspaceId))
+      .limit(1);
+    return (await sendTestAlert(url, ws?.name ?? "Dispatch"))
+      ? { ok: true, message: "Test sent — check the channel." }
+      : { ok: false, message: "Slack didn't accept it. Check the URL." };
+  }
+
+  const clear = formData.get("clear") === "1";
+  if (!clear && !typed) return { ok: false, message: "Paste a Slack webhook URL first." };
+  await db()
+    .update(schema.portalConnections)
+    .set({
+      alertSlackWebhookUrl: clear ? null : typed,
+      // A new channel starts fresh: it hears about the next change, not old ones.
+      alertedState: clear ? null : alertedStateFor(conn.agentState),
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.portalConnections.id, conn.id));
+  revalidate();
+  return { ok: true, message: clear ? "Alerts off." : "Alerts on." };
+}
+
+/** What a freshly configured channel should count as already known. */
+function alertedStateFor(agentState: string | null): string | null {
+  return agentState === "ok" ? "ok" : null;
 }
 
 // ── "Refresh from EverDriven" ────────────────────────────────────────────────

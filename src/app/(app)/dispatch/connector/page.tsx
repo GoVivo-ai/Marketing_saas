@@ -249,12 +249,12 @@ export default async function ConnectorPage() {
           <CardHeader>
             <CardTitle>Alerts</CardTitle>
             <CardDescription>
-              A Slack message when the portal sign-in expires, the portal page changes or the connector goes offline for
+              A Slack message (to a channel or to one person) when the portal sign-in expires, the portal page changes or the connector goes offline for
               15 minutes, and another when it works again.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <AlertsForm configured={state.alertsConfigured} canManage={canManage} />
+            <AlertsForm to={state.alertsTo} canManage={canManage} />
           </CardContent>
         </Card>
         <Card>

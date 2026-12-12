@@ -11,6 +11,7 @@ import { and, desc, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { PortalSyncResult } from "@/lib/db/schema";
 import { ingestRunsCsv } from "./ingest";
+import { alertStateOf, announceConnectorState } from "./connector-alerts";
 
 export type PortalConnection = typeof schema.portalConnections.$inferSelect;
 export type PortalSync = typeof schema.portalSyncs.$inferSelect;
@@ -90,6 +91,9 @@ export async function pollConnector(
       ...(report.version ? { agentVersion: report.version.slice(0, 40) } : {}),
     })
     .where(eq(schema.portalConnections.id, conn.id));
+  // A poll after an offline alert means it's back, whatever else it reports.
+  const announce = alertStateOf(state ?? conn.agentState) ?? (conn.alertedState === "offline" ? "ok" : null);
+  if (announce && announce !== conn.alertedState) await announceConnectorState(conn.id, announce);
 
   // A fetch that never came back (worker killed, machine asleep) stops blocking the queue.
   await d
@@ -212,6 +216,7 @@ export async function deliverRuns(
     .update(schema.portalConnections)
     .set({ lastSeenAt: new Date(), agentState: "ok", agentError: null })
     .where(eq(schema.portalConnections.id, conn.id));
+  if (conn.alertedState && conn.alertedState !== "ok") await announceConnectorState(conn.id, "ok");
 
   // Housekeeping: raw files past retention.
   await d
@@ -243,6 +248,8 @@ export async function reportFailure(conn: PortalConnection, syncId: string | nul
     .update(schema.portalConnections)
     .set({ lastSeenAt: now, agentState, agentError: agentState === "ok" ? null : error.slice(0, 500) || null })
     .where(eq(schema.portalConnections.id, conn.id));
+  const announce = alertStateOf(agentState);
+  if (announce && announce !== conn.alertedState) await announceConnectorState(conn.id, announce);
 }
 
 /**

@@ -61,11 +61,21 @@ PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
 EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 LAST_CSV = DATA_DIR / "last_runs.csv"
 LAST_DATA = DATA_DIR / "last_data.json"
 DRIVERS_URL = "https://sp.everdriven.com/drivers"
 GRAPHQL_URL = "https://sp-api.everdriven.com/api/Graphql"
+
+# Automatic sign-in. The portal's Microsoft (B2C) sign-in has no "stay signed
+# in", so its session ends after about a day; with these set the agent signs
+# in again by itself. At most one try an hour, and it stops after a few
+# rejected tries so the account is never locked: then a person signs in once
+# (login mode), which re-arms it. The password is never logged.
+LOGIN_EMAIL = os.environ.get("EVERDRIVEN_EMAIL", "").strip()
+LOGIN_PASSWORD = os.environ.get("EVERDRIVEN_PASSWORD", "")
+AUTO_LOGIN_EVERY_S = 3600
+AUTO_LOGIN_MAX_FAILURES = 3
 
 
 def log(msg: str) -> None:
@@ -81,6 +91,74 @@ def write_status(**fields) -> None:
     current.update(fields)
     current["updated_at"] = dt.datetime.now(PT).isoformat()
     STATUS_FILE.write_text(json.dumps(current, indent=2))
+
+
+def read_status() -> dict:
+    try:
+        return json.loads(STATUS_FILE.read_text()) if STATUS_FILE.exists() else {}
+    except Exception:
+        return {}
+
+
+def auto_login_blocked() -> str | None:
+    """Why an automatic sign-in must not be tried now, or None."""
+    if not (LOGIN_EMAIL and LOGIN_PASSWORD):
+        return "no EVERDRIVEN_EMAIL / EVERDRIVEN_PASSWORD in .env"
+    st = read_status()
+    fails = int(st.get("auto_login_failures") or 0)
+    if fails >= AUTO_LOGIN_MAX_FAILURES:
+        return f"paused after {fails} failed tries; sign in once in login mode to re-arm it"
+    last = st.get("auto_login_attempt")
+    if last:
+        try:
+            since = (dt.datetime.now(PT) - dt.datetime.fromisoformat(last)).total_seconds()
+            if since < AUTO_LOGIN_EVERY_S:
+                return f"last try was {int(since // 60)} min ago"
+        except ValueError:
+            pass
+    return None
+
+
+def auto_login(page) -> bool:
+    """Fills the portal's sign-in form with the saved account. True once the
+    portal takes it (the browser leaves Microsoft's page)."""
+    blocked = auto_login_blocked()
+    if blocked:
+        log(f"Automatic sign-in skipped: {blocked}.")
+        return False
+    now = dt.datetime.now(PT).isoformat()
+    write_status(auto_login_attempt=now)
+    log("Session expired; signing in automatically.")
+    reason = "the sign-in page didn't finish"
+    try:
+        page.fill("#email", LOGIN_EMAIL, timeout=10000)
+        page.fill("#password", LOGIN_PASSWORD, timeout=10000)
+        page.click("#next", timeout=10000)
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            page.wait_for_timeout(1500)
+            if "b2clogin.com" not in (page.url or "").lower():
+                write_status(auto_login_failures=0, last_login=now, last_auto_login=now, session="ok")
+                log("Signed in automatically.")
+                return True
+            err = page.locator(".error.pageLevel, .error.itemLevel.show")
+            if err.count() and err.first.is_visible():
+                txt = (err.first.inner_text(timeout=1000) or "").strip().replace("\n", " ")
+                reason = f"the portal rejected it ({txt[:120] or 'no message'})"
+                break
+            if page.locator('#verificationCode, input[id*="code" i], input[name*="code" i]').count():
+                reason = "the portal asked for a verification code"
+                break
+    except Exception as e:
+        reason = f"the sign-in form changed ({type(e).__name__})"
+    fails = int(read_status().get("auto_login_failures") or 0) + 1
+    write_status(auto_login_failures=fails)
+    try:
+        page.screenshot(path=str(DATA_DIR / "debug_login.png"), full_page=True)
+    except Exception:
+        pass
+    log(f"Automatic sign-in failed ({fails}/{AUTO_LOGIN_MAX_FAILURES}): {reason}.")
+    return False
 
 
 def clear_singleton_locks() -> None:
@@ -135,7 +213,9 @@ def run_login() -> int:
             # Give the portal a moment to persist its tokens before closing.
             page.wait_for_timeout(8000)
             log("Schedule visible: session saved.")
-            write_status(session="ok", last_login=dt.datetime.now(PT).isoformat())
+            # A person signed in: automatic sign-in is armed again.
+            write_status(session="ok", last_login=dt.datetime.now(PT).isoformat(),
+                         auto_login_failures=0, auto_login_attempt=None)
         else:
             log("Timed out waiting for the schedule; nothing saved as signed in.")
         ctx.close()
@@ -145,10 +225,11 @@ def run_login() -> int:
 def wait_signed_in(page, ready) -> tuple[bool, bool]:
     """Waits for `ready(page)` while the portal settles its session. Returns
     (signed_in, needs_login). Picks the saved account on Microsoft's account
-    picker (no password involved); a real password form means the session expired."""
+    picker (no password involved); a real password form means the session
+    expired: then one automatic sign-in, if configured and allowed."""
     # The portal may bounce through B2C redirects while it silently
     # refreshes the session. Wait for the schedule, or a real sign-in form.
-    signed_in = needs_login = False
+    signed_in = needs_login = tried_auto = False
     deadline = time.time() + 90
     while time.time() < deadline:
         if ready(page):
@@ -175,6 +256,10 @@ def wait_signed_in(page, ready) -> tuple[bool, bool]:
                 pass
             try:
                 if page.locator('input[type="password"], #password').count() > 0:
+                    if not tried_auto and auto_login(page):
+                        tried_auto = True
+                        deadline = time.time() + 90  # the portal loads again after signing in
+                        continue
                     needs_login = True
                     break
             except Exception:

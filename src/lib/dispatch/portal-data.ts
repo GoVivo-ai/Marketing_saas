@@ -68,6 +68,19 @@ const ymd = (v: unknown) => (str(v)?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null);
 const hm = (v: unknown) => str(v)?.match(/(\d{2}:\d{2})(:\d{2})?$/)?.[1] ?? null;
 const titleCase = (s: string | null) =>
   s ? s.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase()) : null;
+/** A place named after a rider ("Jane Doe Home - 123"): the portal doesn't always flag these. */
+const looksLikeHome = (name: string) => /\bhome\b|sibling|grandma|grandpa|residence/i.test(name);
+/** Only the portal's own image hosts; anything else could be a tracking pixel. */
+const portalPhoto = (v: unknown) => {
+  const u = str(v);
+  if (!u) return null;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && /(^|\.)everdriven\.com$/i.test(url.hostname) ? u : null;
+  } catch {
+    return null;
+  }
+};
 const utc = (v: unknown) => {
   const t = str(v);
   const d = t ? new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(t) ? t : `${t}Z`) : null;
@@ -106,7 +119,7 @@ export interface DatasetResult {
 export async function ingestDataset(
   conn: PortalConnection,
   dataset: Dataset,
-  body: { items?: unknown; error?: unknown },
+  body: { items?: unknown; error?: unknown; total?: unknown },
 ): Promise<DatasetResult> {
   const error = str(body.error);
   if (error || !Array.isArray(body.items)) {
@@ -116,15 +129,15 @@ export async function ingestDataset(
   const items = body.items.map(obj);
   const result =
     dataset === "drivers"
-      ? await ingestDrivers(conn, items)
+      ? await ingestDrivers(conn, items, num(body.total))
       : dataset === "runs"
         ? await ingestRuns(conn, items)
-        : await ingestRoutes(conn, items, dataset === "offers" ? "open" : "accepted");
+        : await ingestRoutes(conn, items, dataset === "offers" ? "open" : "accepted", num(body.total));
   await markDataset(conn, dataset, { count: items.length, error: null });
   return { dataset, received: items.length, ...result };
 }
 
-async function ingestDrivers(conn: PortalConnection, items: Obj[]) {
+async function ingestDrivers(conn: PortalConnection, items: Obj[], total: number | null) {
   const d = db();
   const now = new Date();
   const ws = conn.workspaceId;
@@ -147,7 +160,7 @@ async function ingestDrivers(conn: PortalConnection, items: Obj[]) {
         eligible: p.eligibleFlag === true,
         districts: strs(p.eligibleDistricts),
         vehicle: { make: str(v.make), model: str(v.model), color: str(v.color), plate: str(v.licensePlate) },
-        photoUrl: str(p.picURL),
+        photoUrl: portalPhoto(p.picURL),
         deleted: p.deleteFlag === true,
         driverId: (mdd && byMdd.get(mdd)) || null,
         lastSeenAt: now,
@@ -237,6 +250,44 @@ async function ingestDrivers(conn: PortalConnection, items: Obj[]) {
   }
   const updated = changes.length;
   if (events.length) await d.insert(schema.driverEvents).values(events);
+  // Roster drivers with an MDD the portal doesn't list. Only from a complete
+  // list (the worker sends the portal's total): a partial read must never
+  // mark the roster as gone.
+  const complete = rows.length > 0 && total != null && rows.length >= total;
+  let notOnPortal = 0;
+  if (complete) {
+    const missing = await d
+      .select({ id: schema.drivers.id, eligibility: schema.drivers.eligibility })
+      .from(schema.drivers)
+      .where(
+        and(
+          eq(schema.drivers.workspaceId, ws),
+          sql`${schema.drivers.mdd} is not null`,
+          sql`${schema.drivers.eligibility} <> 'not_on_portal'`,
+          ...(linked.length ? [notInArray(schema.drivers.id, linked.map((r) => r.driverId!))] : []),
+        ),
+      );
+    notOnPortal = missing.length;
+    if (missing.length) {
+      await d
+        .update(schema.drivers)
+        .set({ eligibility: "not_on_portal", eligibilityCheckedAt: now, updatedAt: now })
+        .where(inArray(schema.drivers.id, missing.map((m) => m.id)));
+      // Someone who was on the list and dropped off it is news; never-checked isn't.
+      const dropped = missing.filter((m) => m.eligibility === "eligible" || m.eligibility === "not_eligible");
+      if (dropped.length)
+        await d.insert(schema.driverEvents).values(
+          dropped.map((m) => ({
+            workspaceId: ws,
+            driverId: m.id,
+            kind: "compliance",
+            body: "No longer on EverDriven's driver list — check their MDD or whether they left.",
+            occurredAt: now,
+            meta: { source: "everdriven", from: m.eligibility, to: "not_on_portal" },
+          })),
+        );
+    }
+  }
   // "The portal confirmed this at …" moves on every sync, changed or not.
   if (linked.length)
     await d
@@ -246,6 +297,7 @@ async function ingestDrivers(conn: PortalConnection, items: Obj[]) {
 
   return {
     linked: linked.length,
+    notOnPortal,
     notOnRoster: rows.filter((r) => !r.driverId && !r.deleted).length,
     eligible: rows.filter((r) => r.eligible && !r.deleted).length,
     updated,
@@ -264,15 +316,16 @@ async function facilityNames(workspaceId: string): Promise<Set<string>> {
     select distinct upper(trim(s->>'name')) as name
     from ${schema.portalRuns}, jsonb_array_elements(${schema.portalRuns.stops}) s
     where ${schema.portalRuns.workspaceId} = ${workspaceId} and coalesce(s->>'name', '') <> ''`);
-  return new Set(rows.map((r) => r.name));
+  return new Set(rows.map((r) => r.name).filter((n) => !looksLikeHome(n)));
 }
 
-async function ingestRoutes(conn: PortalConnection, items: Obj[], status: "accepted" | "open") {
+async function ingestRoutes(conn: PortalConnection, items: Obj[], status: "accepted" | "open", total: number | null) {
   const d = db();
   const now = new Date();
   const ws = conn.workspaceId;
   const [{ byCode }, facilities] = await Promise.all([rosterIndex(ws), facilityNames(ws)]);
-  const facility = (name: string | null) => (name && facilities.has(name.toUpperCase()) ? name : null);
+  const facility = (name: string | null) =>
+    name && !looksLikeHome(name) && facilities.has(name.toUpperCase()) ? name : null;
 
   const rows = items
     .map((it) => {
@@ -363,8 +416,13 @@ async function ingestRoutes(conn: PortalConnection, items: Obj[], status: "accep
   }
 
   // What the portal stopped listing under this status is gone (taken, withdrawn, ended).
+  // Only from a complete list: a partial read, or an empty one for standing
+  // routes (a provider always has some), must not wipe the rest.
   const keys = rows.map((r) => r.portalKey);
-  const gone = await d
+  const complete = total != null && rows.length >= total && (status === "open" || rows.length > 0);
+  const gone = !complete
+    ? []
+    : await d
     .update(schema.portalRoutes)
     .set({ status: "gone" })
     .where(
@@ -404,7 +462,7 @@ async function ingestRuns(conn: PortalConnection, items: Obj[]) {
             order: num(s.order) ?? 0,
             time: hm(s.dueTimeTLT),
             kind: pu && dropoff ? "both" : pu ? "pickup" : dropoff ? "dropoff" : "stop",
-            name: str(loc.name),
+            name: loc.personalLocation === true || looksLikeHome(str(loc.name) ?? "") ? null : str(loc.name),
             city: titleCase(str(loc.city)),
             state: str(loc.state),
           };

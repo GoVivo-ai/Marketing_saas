@@ -19,6 +19,8 @@ export function EligibilityBadge({ value }: { value: string }) {
     return <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400"><span className="size-2 rounded-full bg-emerald-500" />Eligible</span>;
   if (value === "not_eligible")
     return <span className="inline-flex items-center gap-1.5 text-xs text-red-700 dark:text-red-400"><span className="size-2 rounded-full bg-red-500" />Not eligible</span>;
+  if (value === "not_on_portal")
+    return <span className="inline-flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-400" title="Their MDD isn't on EverDriven's driver list for this provider."><span className="size-2 rounded-full bg-amber-500" />Not on EverDriven</span>;
   return <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"><span className="size-2 rounded-full bg-muted-foreground/40" />Not checked</span>;
 }
 

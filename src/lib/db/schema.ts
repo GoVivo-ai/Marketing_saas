@@ -1141,6 +1141,9 @@ export const portalConnections = pgTable(
     agentVersion: text("agent_version"),
     /** Slack incoming webhook that hears when the connector stops working and when it recovers. */
     alertSlackWebhookUrl: text("alert_slack_webhook_url"),
+    /** Or a person, messaged directly by Vivo's Slack bot (SLACK_BOT_TOKEN); the label is who, for the page. */
+    alertSlackUserId: text("alert_slack_user_id"),
+    alertSlackLabel: text("alert_slack_label"),
     /** The last state announced there (login_required | portal_changed | offline | ok), so each change is told once. */
     alertedState: text("alerted_state"),
     /** Per dataset (drivers, routes, offers, runs): when it was asked for and last delivered. */

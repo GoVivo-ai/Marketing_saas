@@ -1,5 +1,6 @@
 /**
- * Tells a Slack channel when the portal connector stops working and when it
+ * Tells a Slack channel (incoming webhook) or one person (direct message from
+ * Vivo's bot) when the portal connector stops working and when it
  * works again, so nobody finds out hours later from an empty Trips page.
  *
  * Each change is announced once: `alerted_state` remembers what the channel
@@ -10,7 +11,7 @@
  */
 import { and, eq, isNotNull, lt, or, isNull, ne, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
-import { postToSlack } from "@/lib/slack";
+import { postSlackDm, postToSlack } from "@/lib/slack";
 
 /** States the channel hears about. "ok" is only announced after one of the others. */
 export type AlertState = "ok" | "login_required" | "portal_changed" | "offline";
@@ -66,18 +67,19 @@ export async function announceConnectorState(connectionId: string, next: AlertSt
          and p.alerted_state is distinct from ${next}
          -- "ok" is only news after a problem was announced.
          and (${next} <> 'ok' or prev.alerted_state is not null)
-      returning prev.alerted_state as prev, p.alert_slack_webhook_url as url, p.enabled as enabled,
+      returning prev.alerted_state as prev, p.alert_slack_webhook_url as url, p.alert_slack_user_id as "userId", p.enabled as enabled,
         (select name from ${schema.workspaces} w where w.id = p.workspace_id) as workspace
     `);
     const row = rows[0];
-    if (!row || !row.url || !row.enabled) return;
-    await postToSlack(row.url, { text: message(next, row.prev, row.workspace ?? "Dispatch") });
+    if (!row || !row.enabled || (!row.url && !row.userId)) return;
+    const text = message(next, row.prev, row.workspace ?? "Dispatch");
+    await Promise.all([row.url && postToSlack(row.url, { text }), row.userId && postSlackDm(row.userId, { text })]);
   } catch (err) {
     console.error("[connector-alerts] failed:", err);
   }
 }
 
-type Row = { prev: string | null; url: string | null; enabled: boolean; workspace: string | null };
+type Row = { prev: string | null; url: string | null; userId: string | null; enabled: boolean; workspace: string | null };
 
 /** For the every-minute tick: announces connectors that went silent. */
 export async function announceOfflineConnectors(now = new Date()): Promise<number> {
@@ -88,7 +90,7 @@ export async function announceOfflineConnectors(now = new Date()): Promise<numbe
     .where(
       and(
         eq(schema.portalConnections.enabled, true),
-        isNotNull(schema.portalConnections.alertSlackWebhookUrl),
+        or(isNotNull(schema.portalConnections.alertSlackWebhookUrl), isNotNull(schema.portalConnections.alertSlackUserId)),
         isNotNull(schema.portalConnections.lastSeenAt),
         lt(schema.portalConnections.lastSeenAt, since),
         or(isNull(schema.portalConnections.alertedState), ne(schema.portalConnections.alertedState, "offline")),
@@ -99,8 +101,9 @@ export async function announceOfflineConnectors(now = new Date()): Promise<numbe
 }
 
 /** The "Send test" button: posts a sample message without touching the announced state. */
-export async function sendTestAlert(webhookUrl: string, workspace: string): Promise<boolean> {
-  return postToSlack(webhookUrl, {
+export async function sendTestAlert(to: { url?: string | null; userId?: string | null }, workspace: string): Promise<boolean> {
+  const send = (m: { text: string }) => (to.userId ? postSlackDm(to.userId, m) : to.url ? postToSlack(to.url, m) : false);
+  return send({
     text: `:bell: *${workspace} · EverDriven connector alerts are on.* This channel will hear when the portal sign-in expires, the portal page changes or the connector goes offline, and when it works again.`,
   });
 }

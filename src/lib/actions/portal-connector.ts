@@ -10,6 +10,7 @@ import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
 import { MANUAL_COOLDOWN_MS, isOnline } from "@/lib/dispatch/connector";
 import { mintToken } from "@/lib/dispatch/connector";
 import { isSlackWebhookUrl, sendTestAlert } from "@/lib/dispatch/connector-alerts";
+import { findSlackUserByEmail } from "@/lib/slack";
 
 type Fail = { ok: false; message: string };
 
@@ -97,8 +98,10 @@ export async function updateConnectorSchedule(formData: FormData): Promise<{ ok:
 // ── alerts ───────────────────────────────────────────────────────────────────
 
 /**
- * Sets or clears the Slack channel told when the connector stops working.
- * With `test`, posts a sample message to the URL given (or the saved one) instead.
+ * Sets or clears who is told when the connector stops working: a Slack
+ * channel (incoming webhook URL) or one person (their Slack email; Vivo's bot
+ * messages them directly). One destination at a time. With `test`, posts a
+ * sample message to what was typed (or what's saved) instead.
  */
 export async function updateConnectorAlerts(formData: FormData): Promise<{ ok: true; message: string } | Fail> {
   const g = await guard({ manage: true });
@@ -106,36 +109,47 @@ export async function updateConnectorAlerts(formData: FormData): Promise<{ ok: t
   const conn = await connectionOf(g.workspaceId);
   if (!conn) return { ok: false, message: "Set up the connector first." };
 
-  const typed = String(formData.get("slackWebhookUrl") ?? "").trim();
-  if (typed && !isSlackWebhookUrl(typed))
-    return { ok: false, message: "That doesn't look like a Slack incoming webhook URL (https://hooks.slack.com/services/…)." };
+  const typed = String(formData.get("destination") ?? "").trim();
+  let to: { url: string | null; userId: string | null; label: string } | null = null;
+  if (typed) {
+    if (isSlackWebhookUrl(typed)) to = { url: typed, userId: null, label: "a Slack channel" };
+    else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed)) {
+      const found = await findSlackUserByEmail(typed.toLowerCase());
+      if (!found.ok) return { ok: false, message: found.error };
+      to = { url: null, userId: found.id, label: found.name };
+    } else {
+      return { ok: false, message: "Paste a Slack incoming webhook URL, or the Slack email of the person to message." };
+    }
+  }
 
   if (formData.get("test") === "1") {
-    const url = typed || conn.alertSlackWebhookUrl;
-    if (!url) return { ok: false, message: "Paste a Slack webhook URL first." };
+    const target = to ?? { url: conn.alertSlackWebhookUrl, userId: conn.alertSlackUserId };
+    if (!target.url && !target.userId) return { ok: false, message: "Type who should get the alerts first." };
     const [ws] = await db()
       .select({ name: schema.workspaces.name })
       .from(schema.workspaces)
       .where(eq(schema.workspaces.id, g.workspaceId))
       .limit(1);
-    return (await sendTestAlert(url, ws?.name ?? "Dispatch"))
-      ? { ok: true, message: "Test sent — check the channel." }
-      : { ok: false, message: "Slack didn't accept it. Check the URL." };
+    return (await sendTestAlert(target, ws?.name ?? "Dispatch"))
+      ? { ok: true, message: "Test sent — check Slack." }
+      : { ok: false, message: "Slack didn't accept it. Check the destination." };
   }
 
   const clear = formData.get("clear") === "1";
-  if (!clear && !typed) return { ok: false, message: "Paste a Slack webhook URL first." };
+  if (!clear && !to) return { ok: false, message: "Type who should get the alerts first." };
   await db()
     .update(schema.portalConnections)
     .set({
-      alertSlackWebhookUrl: clear ? null : typed,
-      // A new channel starts fresh: it hears about the next change, not old ones.
+      alertSlackWebhookUrl: clear ? null : to!.url,
+      alertSlackUserId: clear ? null : to!.userId,
+      alertSlackLabel: clear ? null : to!.label,
+      // A new destination starts fresh: it hears about the next change, not old ones.
       alertedState: clear ? null : alertedStateFor(conn.agentState),
       updatedAt: new Date(),
     })
     .where(eq(schema.portalConnections.id, conn.id));
   revalidate();
-  return { ok: true, message: clear ? "Alerts off." : "Alerts on." };
+  return { ok: true, message: clear ? "Alerts off." : `Alerts on — ${to!.label} will hear about it.` };
 }
 
 /** What a freshly configured channel should count as already known. */

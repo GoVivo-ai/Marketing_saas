@@ -13,7 +13,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { issueConnectorToken, updateConnectorSchedule } from "@/lib/actions/portal-connector";
+import { Input } from "@/components/ui/input";
+import { issueConnectorToken, updateConnectorAlerts, updateConnectorSchedule } from "@/lib/actions/portal-connector";
 
 /** Creates the connection or replaces its token; shows the new token exactly once. */
 export function IssueTokenButton({ hasToken, appUrl }: { hasToken: boolean; appUrl: string }) {
@@ -156,5 +157,66 @@ export function ScheduleForm({
         </Button>
       )}
     </form>
+  );
+}
+
+/** Who hears on Slack when the connector stops working and when it recovers. */
+export function AlertsForm({ to, canManage }: { to: string | null; canManage: boolean }) {
+  const router = useRouter();
+  const [value, setValue] = useState("");
+  const [pending, start] = useTransition();
+  const run = (extra: Record<string, string>) =>
+    start(async () => {
+      const fd = new FormData();
+      fd.set("destination", value);
+      for (const [k, v] of Object.entries(extra)) fd.set(k, v);
+      const res = await updateConnectorAlerts(fd);
+      if (!res.ok) return void toast.error(res.message);
+      toast.success(res.message);
+      if (!extra.test) {
+        setValue("");
+        router.refresh();
+      }
+    });
+
+  return (
+    <div className="space-y-3">
+      <p className="text-sm">
+        {to ? (
+          <span className="font-medium text-emerald-700 dark:text-emerald-400">On · {to}</span>
+        ) : (
+          <span className="text-muted-foreground">Off</span>
+        )}
+      </p>
+      {canManage && (
+        <>
+          <Input
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder={to ? "Type a new destination to change it" : "Slack email, or a webhook URL"}
+            disabled={pending}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <p className="text-xs text-muted-foreground">
+            A person&apos;s Slack email gets a direct message from Vivo&apos;s bot. For a channel, paste an incoming
+            webhook URL (Slack: Apps → Incoming Webhooks).
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={pending || !value} onClick={() => run({})}>
+              Save
+            </Button>
+            <Button size="sm" variant="outline" disabled={pending || (!value && !to)} onClick={() => run({ test: "1" })}>
+              Send test
+            </Button>
+            {to && (
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run({ clear: "1" })}>
+                Turn off
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
   );
 }

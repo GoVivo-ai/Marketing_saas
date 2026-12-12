@@ -7,7 +7,7 @@ import { currentUser, isPlatformAdmin } from "@/lib/permissions";
 import { agentStateLabel } from "@/lib/dispatch/connector";
 import { getConnectorState, getRecentSyncs } from "@/lib/dispatch/connector-data";
 import type { PortalSyncResult } from "@/lib/db/schema";
-import { IssueTokenButton, ScheduleForm } from "@/components/app/dispatch/connector-setup";
+import { AlertsForm, IssueTokenButton, ScheduleForm } from "@/components/app/dispatch/connector-setup";
 import { PortalRefresh } from "@/components/app/dispatch/portal-refresh";
 import { DATASETS, DATASET_NAMES } from "@/lib/dispatch/portal-data";
 
@@ -243,6 +243,18 @@ export default async function ConnectorPage() {
               timezone={state.timezone}
               canManage={canManage}
             />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Alerts</CardTitle>
+            <CardDescription>
+              A Slack message (to a channel or to one person) when the portal sign-in expires, the portal page changes or the connector goes offline for
+              15 minutes, and another when it works again.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <AlertsForm to={state.alertsTo} canManage={canManage} />
           </CardContent>
         </Card>
         <Card>

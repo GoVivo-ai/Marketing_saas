@@ -41,6 +41,8 @@ export async function getConnectorState(workspaceId: string) {
     lastCheckedAt: lastDone?.finishedAt ?? null,
     inFlightId: inFlight?.id ?? null,
     datasets: conn.datasets ?? {},
+    // Whether alerts are on; the URL itself never leaves the server.
+    alertsTo: conn.alertSlackUserId || conn.alertSlackWebhookUrl ? (conn.alertSlackLabel ?? "a Slack channel") : null,
   };
 }
 

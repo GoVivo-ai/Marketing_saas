@@ -61,7 +61,7 @@ PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
 EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
-VERSION = "2.2.0"
+VERSION = "2.2.3"
 LAST_CSV = DATA_DIR / "last_runs.csv"
 LAST_DATA = DATA_DIR / "last_data.json"
 DRIVERS_URL = "https://sp.everdriven.com/drivers"
@@ -134,6 +134,9 @@ def auto_login(page) -> bool:
         page.fill("#email", LOGIN_EMAIL, timeout=10000)
         page.fill("#password", LOGIN_PASSWORD, timeout=10000)
         page.click("#next", timeout=10000)
+    except Exception as e:
+        reason = f"the sign-in form changed ({type(e).__name__})"
+    else:
         deadline = time.time() + 45
         while time.time() < deadline:
             page.wait_for_timeout(1500)
@@ -141,16 +144,18 @@ def auto_login(page) -> bool:
                 write_status(auto_login_failures=0, last_login=now, last_auto_login=now, session="ok")
                 log("Signed in automatically.")
                 return True
-            err = page.locator(".error.pageLevel, .error.itemLevel.show")
-            if err.count() and err.first.is_visible():
-                txt = (err.first.inner_text(timeout=1000) or "").strip().replace("\n", " ")
-                reason = f"the portal rejected it ({txt[:120] or 'no message'})"
-                break
-            if page.locator('#verificationCode, input[id*="code" i], input[name*="code" i]').count():
-                reason = "the portal asked for a verification code"
-                break
-    except Exception as e:
-        reason = f"the sign-in form changed ({type(e).__name__})"
+            try:
+                err = page.locator(".error.pageLevel, .error.itemLevel.show")
+                if err.count() and err.first.is_visible():
+                    txt = (err.first.inner_text(timeout=1000) or "").strip().replace("\n", " ")
+                    reason = f"the portal rejected it ({txt[:120] or 'no message'})"
+                    break
+                if page.locator('#verificationCode, input[id*="code" i], input[name*="code" i]').count():
+                    reason = "the portal asked for a verification code"
+                    break
+            except Exception:
+                # Accepted: the page is navigating back to the portal. Keep waiting.
+                continue
     fails = int(read_status().get("auto_login_failures") or 0) + 1
     write_status(auto_login_failures=fails)
     try:
@@ -320,6 +325,14 @@ def fetch_csv() -> tuple[int, bytes]:
                 pass
             except Exception as exc:  # noqa: BLE001
                 log(f"WARN: could not select all statuses ({exc}); continuing.")
+
+            # The portal greys the button out when the day has no runs (weekends).
+            end = time.time() + 20
+            while time.time() < end and dl.first.is_disabled():
+                page.wait_for_timeout(1000)
+            if dl.first.is_disabled():
+                log("'Download all runs' is disabled (no runs today).")
+                return EXIT_NO_RUNS, b""
 
             with page.expect_download(timeout=60000) as d:
                 dl.first.click(timeout=20000)
@@ -552,7 +565,8 @@ def run_agent() -> int:
     if not _config():
         return EXIT_CONFIG
     log(f"Agent v{VERSION} started; Martech decides when to download.")
-    state, error = "ok", None
+    # No state until the first job: a restart must not report "ok" over an expired session.
+    state, error = None, None
     pause = 20
     while True:
         try:

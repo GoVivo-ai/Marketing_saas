@@ -14,6 +14,7 @@ import { getWorkspaceContext } from "@/lib/data";
 import { exportAccess } from "@/lib/permissions";
 import { getDispatchStats, getDriverAreas, getDriverDirectory } from "@/lib/dispatch/data";
 import { ACTIVE_LEAD_SOURCES, LEAD_SOURCE_LABELS } from "@/lib/lead-source";
+import { getDriverCampaigns } from "@/lib/dispatch/lead-link";
 
 export const dynamic = "force-dynamic";
 
@@ -31,13 +32,13 @@ function Stat({ label, value, hint, href, tone }: { label: string; value: React.
 export default async function DriversPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; area?: string; status?: string; language?: string; source?: string; page?: string }>;
+  searchParams: Promise<{ q?: string; area?: string; status?: string; language?: string; source?: string; campaign?: string; page?: string }>;
 }) {
   const { active } = await getWorkspaceContext();
   if (!active) return null;
   const sp = await searchParams;
   const q = sp.q?.trim() || null;
-  const [stats, dir, areas, exportMode] = await Promise.all([
+  const [stats, dir, areas, exportMode, campaigns] = await Promise.all([
     getDispatchStats(active.id),
     getDriverDirectory(active.id, {
       q,
@@ -45,11 +46,14 @@ export default async function DriversPage({
       status: sp.status ?? null,
       language: sp.language ?? null,
       source: sp.source ?? null,
+      campaign: sp.campaign ?? null,
       page: Math.max(1, Number(sp.page) || 1),
     }),
     getDriverAreas(active.id),
     exportAccess(active.id),
+    getDriverCampaigns(active.id),
   ]);
+  const campaignName = sp.campaign ? (campaigns.find((c) => c.id === sp.campaign)?.name ?? "this campaign") : null;
 
   return (
     <div className="space-y-5">
@@ -75,6 +79,7 @@ export default async function DriversPage({
               <CardDescription>
                 {dir.total} {dir.total === 1 ? "driver" : "drivers"}
                 {q ? ` matching “${q}”` : ""}
+                {campaignName ? ` from ${campaignName}` : ""}
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -122,6 +127,16 @@ export default async function DriversPage({
                   { value: "unlinked", label: "Not linked to a lead" },
                 ]}
               />
+              {campaigns.length > 0 && (
+                <LeadsFilter
+                  param="campaign"
+                  icon="adset"
+                  title="Campaign"
+                  allLabel="Any campaign"
+                  activeValue={sp.campaign ?? null}
+                  options={campaigns.map((c) => ({ value: c.id, label: `${c.name} (${c.drivers})` }))}
+                />
+              )}
               <ExportMenu dataset="dispatch" access={exportMode} />
               <DriverFormDialog />
               <div className="w-full sm:w-64">
@@ -160,6 +175,7 @@ export default async function DriversPage({
                         </Badge>
                       )}
                     </div>
+                    {d.campaign && <div className="mt-0.5 max-w-64 truncate text-xs text-muted-foreground" title={d.campaign}>{d.campaign}</div>}
                   </TableCell>
                   <TableCell className="font-mono text-xs">{d.mdd ?? "—"}</TableCell>
                   <TableCell className="text-sm">{d.area ?? "—"}</TableCell>
@@ -182,7 +198,7 @@ export default async function DriversPage({
               {dir.drivers.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
-                    {q || sp.area || sp.status || sp.language || sp.source ? "No drivers match." : "No drivers yet. Add one, or import the roster."}
+                    {q || sp.area || sp.status || sp.language || sp.source || sp.campaign ? "No drivers match." : "No drivers yet. Add one, or import the roster."}
                   </TableCell>
                 </TableRow>
               )}

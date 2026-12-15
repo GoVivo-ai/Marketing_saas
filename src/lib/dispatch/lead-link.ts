@@ -766,6 +766,24 @@ export async function getSourceReport(workspaceId: string) {
   return { total, linked, sources, campaigns, review };
 }
 
+/** Drivers whose lead came from one campaign — the roster's "Campaign" filter. */
+export function campaignFilterSql(campaignId: string) {
+  return sql`exists (select 1 from ${schema.leads} l where l.id = ${schema.drivers.leadId} and l.campaign_id = ${campaignId})`;
+}
+
+/** Campaigns that brought at least one driver on the roster, for the filter. */
+export async function getDriverCampaigns(workspaceId: string): Promise<{ id: string; name: string; drivers: number }[]> {
+  const rows = await db()
+    .select({ id: schema.campaigns.id, name: schema.campaigns.name, drivers: sql<number>`count(*)`.mapWith(Number) })
+    .from(schema.drivers)
+    .innerJoin(schema.leads, eq(schema.leads.id, schema.drivers.leadId))
+    .innerJoin(schema.campaigns, eq(schema.campaigns.id, schema.leads.campaignId))
+    .where(eq(schema.drivers.workspaceId, workspaceId))
+    .groupBy(schema.campaigns.id, schema.campaigns.name)
+    .orderBy(desc(sql`count(*)`));
+  return rows;
+}
+
 /** Driver ids whose lead came through a channel — the roster's "Source" filter. */
 export function sourceFilterSql(source: string) {
   if (source === "unlinked") return isNull(schema.drivers.leadId);

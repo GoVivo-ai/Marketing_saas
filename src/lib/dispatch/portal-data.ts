@@ -70,6 +70,11 @@ const hm = (v: unknown) => str(v)?.match(/(\d{2}:\d{2})(:\d{2})?$/)?.[1] ?? null
 const titleCase = (s: string | null) =>
   s ? s.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase()) : null;
 /** A place named after a rider ("Jane Doe Home - 123"): the portal doesn't always flag these. */
+/** "33012-4410" → "33012"; anything that isn't a US ZIP → null. */
+const zip5 = (v: unknown) => {
+  const m = /^\s*(\d{5})(?:-\d{4})?\s*$/.exec(String(v ?? ""));
+  return m ? m[1] : null;
+};
 const looksLikeHome = (name: string) => /\bhome\b|sibling|grandma|grandpa|residence/i.test(name);
 /** Only the portal's own image hosts; anything else could be a tracking pixel. */
 const portalPhoto = (v: unknown) => {
@@ -514,6 +519,7 @@ async function ingestRuns(conn: PortalConnection, items: Obj[]) {
             name: loc.personalLocation === true || looksLikeHome(str(loc.name) ?? "") ? null : str(loc.name),
             city: titleCase(str(loc.city)),
             state: str(loc.state),
+            zip: zip5(loc.zip),
           };
         })
         .sort((a, b) => a.order - b.order);

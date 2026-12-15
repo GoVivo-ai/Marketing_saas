@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import type { PortalRunStop, PortalRunTrip } from "@/lib/db/schema";
 import { TripStatusBadge } from "@/components/app/dispatch/badges";
 import { CallDriverButton } from "@/components/app/dispatch/call-driver-button";
+import { RunMap } from "./run-map";
 
 export interface RunDetail {
   id: string;
@@ -105,6 +106,8 @@ export function RunDetailSheet({ run }: { run: RunDetail | null }) {
                 {run.driverId && <CallDriverButton driverId={run.driverId} phone={run.driverPhone} size="sm" variant="outline" />}
               </div>
 
+              <RunMap key={run.id} runId={run.id} />
+
               <ol className="relative space-y-4 before:absolute before:top-2 before:bottom-2 before:left-[13px] before:w-px before:bg-border">
                 {run.stops.map((s) => {
                   const k = KIND[s.kind as keyof typeof KIND] ?? KIND.stop;
@@ -167,7 +170,7 @@ export function RunDetailSheet({ run }: { run: RunDetail | null }) {
 
               <p className="text-[11px] text-muted-foreground">
                 From the EverDriven portal · updated {run.updatedLabel}. Riders&apos;
-                names, addresses and stop notes stay in the portal.
+                names, addresses and stop notes stay in the portal; homes are mapped only by ZIP code or town.
               </p>
             </div>
           </>

@@ -1433,6 +1433,11 @@ export type PortalRunStop = {
   name: string | null;
   city: string | null;
   state: string | null;
+  /**
+   * 5-digit ZIP (worker ≥ 2.3.0). For a home it is the only location kept —
+   * the run map shows homes as an approximate area, never an address.
+   */
+  zip?: string | null;
 };
 export type PortalRunTrip = {
   number: number | null;

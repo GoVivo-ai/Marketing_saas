@@ -61,7 +61,7 @@ PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
 EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
-VERSION = "2.2.3"
+VERSION = "2.3.0"
 LAST_CSV = DATA_DIR / "last_runs.csv"
 LAST_DATA = DATA_DIR / "last_data.json"
 DRIVERS_URL = "https://sp.everdriven.com/drivers"
@@ -349,8 +349,10 @@ def fetch_csv() -> tuple[int, bytes]:
 # The portal's pages read everything from one GraphQL endpoint with the
 # signed-in session's bearer token. We open the drivers page once to get that
 # token (and the provider id) and run a few read-only queries. Rider names,
-# parents' contacts and home addresses are deliberately NOT requested.
-_LOC = "name city state"
+# parents' contacts and home addresses are deliberately NOT requested: a stop
+# carries its ZIP code (for the run map, where a home is an approximate area),
+# never a street address.
+_LOC = "name city state zip"
 QUERIES: dict[str, str] = {
     "drivers": """query($p: ID!) { drivers(mrmProvider: $p, bypassPagination: true) { totalItemCount results {
         keyValue payload { driverCode mDDCode firstName lastName picURL eligibleFlag eligibleDistricts deleteFlag
@@ -372,8 +374,8 @@ ROUTE_FRAGMENT = """fragment Route on SubscriptionRun {
   payload { routeName subscriptionRunId startDate endDate districts tripTypes pickupAMPM
     driverInfo { driverCode driverName } substituteDriverInfo { driverCode driverName }
     schedules { dayOfWeek tripType estimatedMiles estimatedPayAmount numberOfStops
-      firstPickUp { dueTimeTLT location { name city personalLocation } }
-      lastDropOff { dueTimeTLT location { name city personalLocation } } } } }"""
+      firstPickUp { dueTimeTLT location { name city zip personalLocation } }
+      lastDropOff { dueTimeTLT location { name city zip personalLocation } } } } }"""
 
 
 def fetch_data(names: list[str]) -> int:

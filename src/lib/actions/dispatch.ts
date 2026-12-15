@@ -8,6 +8,8 @@ import { canUseDispatch, currentUser } from "@/lib/permissions";
 import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
 import { normalizeLanguage, normalizeMdd, normalizeName, normalizePhone } from "@/lib/dispatch/normalize";
 import { searchDriversLite, todayPacific } from "@/lib/dispatch/data";
+import { getPortalRun } from "@/lib/dispatch/portal-views";
+import { runMapPoints, type RunMapPoint } from "@/lib/dispatch/run-map";
 import {
   autoLinkDrivers,
   getLeadSuggestions,
@@ -339,4 +341,15 @@ export async function saveCover(coverId: string | null, form: FormData): Promise
   revalidateDispatch(driver?.id);
   if (rescue) revalidatePath(`/dispatch/drivers/${rescue.id}`);
   return { ok: true, id: id ?? undefined };
+}
+
+// ─── Run map ─────────────────────────────────────────────────────────────
+
+/** Points for the run detail's map — schools exact, homes as an approximate area. */
+export async function getRunMap(runId: string): Promise<{ points: RunMapPoint[]; missing: number } | null> {
+  const g = await guard();
+  if (!g.ok) return null;
+  const run = await getPortalRun(g.workspaceId, runId);
+  if (!run) return null;
+  return runMapPoints(run.run.stops ?? []);
 }

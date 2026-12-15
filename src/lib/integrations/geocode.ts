@@ -254,3 +254,50 @@ export async function geocodeZipCached(
     .onConflictDoNothing();
   return geo;
 }
+
+/**
+ * A named public place (a school) to coordinates: free-text Nominatim search
+ * on "name, city, state zip", cached under a `place:` key. Misses are cached
+ * too (`-` region, 0,0) so a name OSM doesn't know isn't asked about again —
+ * callers fall back to the ZIP. Never call this with a private address.
+ */
+export async function geocodePlaceCached(parts: {
+  name: string;
+  city?: string | null;
+  state?: string | null;
+  zip?: string | null;
+}): Promise<LatLng | null> {
+  const text = [parts.name, parts.city, [parts.state, parts.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  const q = `place:${text.toLowerCase().replace(/\s+/g, " ").trim()}`;
+
+  const { db, schema } = await import("@/lib/db");
+  const { eq } = await import("drizzle-orm");
+  const [cached] = await db()
+    .select({ lat: schema.geocache.lat, lng: schema.geocache.lng, name: schema.geocache.name })
+    .from(schema.geocache)
+    .where(eq(schema.geocache.query, q))
+    .limit(1);
+  if (cached) return cached.name === "-" ? null : { lat: Number(cached.lat), lng: Number(cached.lng) };
+
+  await throttle();
+  let hit: { lat: string; lon: string } | undefined;
+  try {
+    const url = `${NOMINATIM}?q=${encodeURIComponent(text)}&format=json&countrycodes=us&limit=1`;
+    const res = await fetch(url, { headers: { "User-Agent": USER_AGENT } });
+    if (!res.ok) return null; // not cached: a hiccup shouldn't stick
+    hit = ((await res.json()) as { lat: string; lon: string }[])[0];
+  } catch {
+    return null;
+  }
+  await db()
+    .insert(schema.geocache)
+    .values({
+      query: q,
+      lat: hit ? Number(hit.lat).toFixed(6) : "0",
+      lng: hit ? Number(hit.lon).toFixed(6) : "0",
+      name: hit ? parts.name : "-",
+      region: parts.state ?? "-",
+    })
+    .onConflictDoNothing();
+  return hit ? { lat: Number(hit.lat), lng: Number(hit.lon) } : null;
+}

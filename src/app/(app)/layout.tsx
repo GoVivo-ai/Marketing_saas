@@ -163,10 +163,10 @@ export default async function AppLayout({
                 </span>
               </div>
             )}
-          <header className="flex h-14 shrink-0 items-center justify-end gap-3 border-b px-6">
+          <header className="flex h-14 shrink-0 items-center justify-end gap-2 border-b pr-3 pl-14 sm:gap-3 lg:px-6">
             {active && <CallbackBell />}
             <ThemeToggle />
-            <div className="text-right leading-tight">
+            <div className="hidden text-right leading-tight sm:block">
               <p className="text-sm font-medium">{session.user.name}</p>
               <p className="text-xs text-muted-foreground">
                 {session.user.email}
@@ -195,7 +195,7 @@ export default async function AppLayout({
             components don't keep the previous client's data in local state. */}
           <main
             key={active?.id ?? "none"}
-            className="flex-1 overflow-y-auto p-6"
+            className="flex-1 overflow-y-auto p-4 lg:p-6"
           >
             {children}
           </main>

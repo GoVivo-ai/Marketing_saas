@@ -414,11 +414,11 @@ export function AutomationsHome({
           <Card className="gap-0 py-0">
             <ul className="divide-y">
               {rows[g.key].map((r) => (
-                <li key={r.key} className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-accent/40">
+                <li key={r.key} className="group flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 transition-colors hover:bg-accent/40">
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
                     <r.icon className="h-4 w-4" />
                   </span>
-                  <button type="button" onClick={r.open} className="min-w-0 flex-1 text-left outline-none focus-visible:underline">
+                  <button type="button" onClick={r.open} className="min-w-0 flex-1 basis-48 text-left outline-none focus-visible:underline">
                     <span className="flex items-center gap-2">
                       <span className="truncate text-sm font-medium">{r.name}</span>
                       {r.custom && <span className="rounded border px-1.5 text-[10px] text-muted-foreground">Custom</span>}
@@ -426,8 +426,10 @@ export function AutomationsHome({
                     <span className="block truncate text-xs text-muted-foreground">{r.sentence}</span>
                   </button>
                   <span className="hidden w-32 shrink-0 text-right text-xs text-muted-foreground tabular-nums lg:block">{r.counts}</span>
-                  <ModeSwitch label={r.name} value={r.mode} onChange={r.onMode} disabled={!canManage || pending} />
-                  <button type="button" onClick={r.open} aria-label={`Edit ${r.name}`} className="rounded p-1 text-muted-foreground hover:text-foreground">
+                  <span className="ml-11 sm:ml-0">
+                    <ModeSwitch label={r.name} value={r.mode} onChange={r.onMode} disabled={!canManage || pending} />
+                  </span>
+                  <button type="button" onClick={r.open} aria-label={`Edit ${r.name}`} className="hidden rounded p-1 text-muted-foreground hover:text-foreground sm:block">
                     <ChevronRight className="h-4 w-4" />
                   </button>
                 </li>

@@ -47,6 +47,8 @@ interface DriverLite {
   state: string | null;
   area: string | null;
   status: string;
+  /** Null while onboarding — e.g. a lead still in Contractor Compliance. */
+  mdd: string | null;
   smsOptOut: boolean;
   closeNudge: boolean;
 }
@@ -619,7 +621,11 @@ async function startBroadcasts(ctx: Ctx) {
     );
   for (const b of due) {
     const a = b.audience;
-    let targets = ctx.drivers.filter((d) => d.status !== "inactive" && d.phone && !d.smsOptOut);
+    // Candidates still in Contractor Compliance (onboarding, not on the
+    // portal yet) are applicants, not drivers: broadcasts skip them.
+    let targets = ctx.drivers.filter(
+      (d) => d.status !== "inactive" && !(d.status === "onboarding" && !d.mdd) && d.phone && !d.smsOptOut,
+    );
     if (a.type === "language") targets = targets.filter((d) => lang(d) === a.language);
     if (a.type === "areas") {
       const areas = new Set((a.areas ?? []).map((x) => x.toLowerCase()));
@@ -834,6 +840,7 @@ async function loadDrivers(workspaceId: string): Promise<DriverLite[]> {
       state: schema.drivers.state,
       area: schema.drivers.area,
       status: schema.drivers.status,
+      mdd: schema.drivers.mdd,
       smsOptOut: schema.drivers.smsOptOut,
       closeNudge: schema.drivers.closeNudge,
     })

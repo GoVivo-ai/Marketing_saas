@@ -909,6 +909,15 @@ export const drivers = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     leadId: text("lead_id").references(() => leads.id, { onDelete: "set null" }),
+    /**
+     * How `leadId` was set: phone | email (matched automatically) · cc (the
+     * driver was created when their lead entered Contractor Compliance) ·
+     * manual (someone picked the lead) · import (the roster import) · none
+     * (someone unlinked it — the matcher leaves the driver alone). Null for
+     * drivers the matcher hasn't linked yet. See lib/dispatch/lead-link.ts.
+     */
+    leadLinkVia: text("lead_link_via"),
+    leadLinkedAt: timestamp("lead_linked_at"),
     /** EverDriven driver number. Null while onboarding (not in the portal yet). */
     mdd: text("mdd"),
     name: text("name").notNull(),

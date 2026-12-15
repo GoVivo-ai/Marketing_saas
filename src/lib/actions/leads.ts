@@ -29,6 +29,7 @@ import {
 import { isValidRcaPath } from "@/lib/rca";
 import { canSeeAllMessages } from "@/lib/message-visibility";
 import { CC_STATUS_LABEL, isCcStatus, type CcStatus } from "@/lib/cc";
+import { onLeadCcChange, syncCcDriverStatus } from "@/lib/dispatch/lead-link";
 import {
   getLeadRowById,
   searchPipelineLeads as searchPipelineLeadsData,
@@ -248,6 +249,10 @@ export async function moveLeadToStage(
       type: "status_change",
       payload: { fromStageId: lead.stageId, toStageId: stageId },
     });
+    // Into Contractor Compliance: the lead gets its driver record (Dispatch).
+    if (intoCc) await onLeadCcChange(leadId, userId);
+    // Lost: an onboarding record that never reached the portal is retired.
+    if (stage.kind === "lost") await syncCcDriverStatus(leadId, "abandoned", userId).catch(() => {});
     revalidatePath("/leads/pipeline");
     revalidatePath("/leads");
     revalidatePath("/leads/queue");
@@ -449,6 +454,7 @@ export async function markLeadCcActivated(
         .update(schema.leads)
         .set({ ccStatus, updatedAt: new Date() })
         .where(eq(schema.leads.id, leadId));
+      await onLeadCcChange(leadId, userId);
       revalidatePath("/leads/pipeline");
       return { ok: true, stageName: target.name };
     }
@@ -474,6 +480,7 @@ export async function markLeadCcActivated(
         ccStatus,
       },
     });
+    await onLeadCcChange(leadId, userId);
     revalidatePath("/leads");
     revalidatePath("/leads/pipeline");
     revalidatePath("/leads/queue");
@@ -509,6 +516,7 @@ export async function setLeadCcStatus(
       payload: { text: `CC status: ${CC_STATUS_LABEL[ccStatus]}`, ccStatus },
     });
     void lead;
+    await onLeadCcChange(leadId, userId);
     revalidatePath("/leads/pipeline");
     revalidatePath("/leads");
     return { ok: true };

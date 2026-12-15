@@ -13,6 +13,7 @@ import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { PortalDatasetState, PortalRouteSchedule, PortalRunStop, PortalRunTrip } from "@/lib/db/schema";
 import { inWindow, type PortalConnection } from "./connector";
+import { normalizeName } from "./normalize";
 
 export const DATASETS = {
   runs: { label: "Run details", minutes: 15, description: "Today's runs with every stop, time and rider status." },
@@ -108,6 +109,53 @@ async function rosterIndex(workspaceId: string) {
   return { byMdd, byCode };
 }
 
+/**
+ * A driver created from their lead (Contractor Compliance) has no MDD until
+ * EverDriven lists them. When the portal shows an MDD the roster doesn't
+ * know and exactly one MDD-less roster driver has that exact name, the
+ * record takes the MDD — so the lead link carries over to the real driver
+ * instead of a duplicate being created later. Same name twice: left alone.
+ */
+async function adoptNewcomers(ws: string, items: Obj[], byMdd: Map<string, string>, now: Date) {
+  const fresh = items
+    .map((it) => obj(it.payload))
+    .filter((p) => p.deleteFlag !== true)
+    .map((p) => ({ mdd: str(p.mDDCode), name: [str(p.firstName), str(p.lastName)].filter(Boolean).join(" ") }))
+    .filter((p): p is { mdd: string; name: string } => !!p.mdd && !!p.name && !byMdd.has(p.mdd));
+  if (fresh.length === 0) return;
+  const waiting = await db()
+    .select({ id: schema.drivers.id, normName: schema.drivers.normName, status: schema.drivers.status })
+    .from(schema.drivers)
+    .where(and(eq(schema.drivers.workspaceId, ws), sql`${schema.drivers.mdd} is null`, sql`${schema.drivers.status} <> 'inactive'`));
+  if (waiting.length === 0) return;
+  const byName = new Map<string, typeof waiting>();
+  for (const w of waiting) byName.set(w.normName, [...(byName.get(w.normName) ?? []), w]);
+  const portalNames = new Map<string, number>();
+  for (const f of fresh) portalNames.set(normalizeName(f.name), (portalNames.get(normalizeName(f.name)) ?? 0) + 1);
+  for (const f of fresh) {
+    const key = normalizeName(f.name);
+    const match = byName.get(key);
+    if (!match || match.length !== 1 || portalNames.get(key) !== 1) continue;
+    const driver = match[0];
+    const [taken] = await db()
+      .update(schema.drivers)
+      .set({ mdd: f.mdd, ...(driver.status === "onboarding" ? { status: "active" } : {}), updatedAt: now })
+      .where(and(eq(schema.drivers.id, driver.id), sql`${schema.drivers.mdd} is null`))
+      .returning({ id: schema.drivers.id });
+    if (!taken) continue;
+    byMdd.set(f.mdd, driver.id);
+    byName.delete(key);
+    await db().insert(schema.driverEvents).values({
+      workspaceId: ws,
+      driverId: driver.id,
+      kind: "status",
+      body: `Now on EverDriven as MDD ${f.mdd}${driver.status === "onboarding" ? " — status: onboarding → active" : ""}.`,
+      occurredAt: now,
+      meta: { source: "everdriven", mdd: f.mdd },
+    });
+  }
+}
+
 // ── ingest ───────────────────────────────────────────────────────────────────
 
 export interface DatasetResult {
@@ -142,6 +190,7 @@ async function ingestDrivers(conn: PortalConnection, items: Obj[], total: number
   const now = new Date();
   const ws = conn.workspaceId;
   const { byMdd } = await rosterIndex(ws);
+  await adoptNewcomers(ws, items, byMdd, now);
 
   const rows = items
     .map((it) => {

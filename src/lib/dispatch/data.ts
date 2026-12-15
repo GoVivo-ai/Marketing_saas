@@ -7,6 +7,7 @@ import { getDriverMessages } from "./messaging/data";
 import { db, schema } from "@/lib/db";
 import { businessDay } from "@/lib/business-time";
 import { tripBucket, type TripBucket } from "./trips";
+import { sourceFilterSql } from "./lead-link";
 
 export type DriverStatus = "onboarding" | "active" | "on_hold" | "inactive";
 
@@ -76,6 +77,8 @@ export interface DirectoryFilters {
   area?: string | null;
   status?: string | null;
   language?: string | null;
+  /** A lead channel (meta_ads, website…) or "unlinked". */
+  source?: string | null;
   page?: number;
   pageSize?: number;
 }
@@ -102,6 +105,7 @@ export async function getDriverDirectory(workspaceId: string, f: DirectoryFilter
     where.push(eq(schema.drivers.status, "active"), eq(schema.drivers.hasRoutes, false));
   } else if (f.status) where.push(eq(schema.drivers.status, f.status));
   if (f.language) where.push(eq(schema.drivers.language, f.language));
+  if (f.source) where.push(sourceFilterSql(f.source)!);
 
   const cond = and(...where);
   const today = todayPacific();

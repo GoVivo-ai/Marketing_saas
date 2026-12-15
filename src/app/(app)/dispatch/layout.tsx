@@ -18,12 +18,7 @@ export default async function DispatchLayout({ children }: { children: React.Rea
   }
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">{active?.name} — Dispatch</h1>
-        <p className="text-sm text-muted-foreground">
-          Every driver in one place, from hired lead to taking runs.
-        </p>
-      </div>
+      <h1 className="text-2xl font-semibold tracking-tight">Dispatch</h1>
       <DispatchTabs />
       {children}
     </div>

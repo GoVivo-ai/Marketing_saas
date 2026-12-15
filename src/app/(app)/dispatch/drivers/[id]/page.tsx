@@ -167,7 +167,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
 
   return (
     <div className="space-y-5">
-      <Link href="/dispatch" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+      <Link href="/dispatch/drivers" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
         <ArrowLeft className="h-3.5 w-3.5" /> All drivers
       </Link>
 

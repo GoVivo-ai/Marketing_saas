@@ -194,9 +194,9 @@ export function flowProblems(f: FlowDefinition): string[] {
   if (t.type === "text_received" && t.match === "keywords" && t.keywords.length === 0) out.push("Add at least one word to look for.");
   if (t.type === "trip_status" && t.statuses.length === 0) out.push("Pick at least one status.");
   if (t.type === "schedule" && t.weekdays.length === 0) out.push("Pick at least one day.");
-  if (f.actions.length === 0) out.push("Add at least one action.");
+  if (f.actions.length === 0) out.push("Add at least one step.");
   f.actions.forEach((a, i) => {
-    const n = `Action ${i + 1}`;
+    const n = `Step ${i + 1}`;
     if (a.type === "text_driver" && !a.message.en.trim() && !a.message.es.trim()) out.push(`${n}: write the text.`);
     if ((a.type === "notify_team" || a.type === "add_note" || a.type === "text_phones") && !a.message.trim()) out.push(`${n}: write the message.`);
     if (a.type === "text_phones" && a.phones.length === 0) out.push(`${n}: add a phone number.`);

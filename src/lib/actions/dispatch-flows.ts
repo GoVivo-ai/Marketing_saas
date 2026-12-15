@@ -36,7 +36,7 @@ export async function saveFlow(input: {
   const g = await guard({ manage: true });
   if (!g.ok) return g;
   const name = input.name.trim().slice(0, 120);
-  if (!name) return { ok: false, message: "Give the flow a name." };
+  if (!name) return { ok: false, message: "Give it a name." };
   const mode: FeatureMode = FEATURE_MODES.includes(input.mode) ? input.mode : "off";
   const def = readDefinition(input.definition as never);
   const problems = flowProblems(def);

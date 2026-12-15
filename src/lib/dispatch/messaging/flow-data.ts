@@ -57,6 +57,39 @@ export async function getFlowContext(workspaceId: string) {
   };
 }
 
+/**
+ * What each automation did in the last 7 days, for the list: messages per
+ * built-in kind and per custom flow, split into sent and test-only.
+ */
+export async function getAutomationCounts(workspaceId: string) {
+  const m = schema.dispatchMessages;
+  const rows = await db()
+    .select({
+      kind: m.kind,
+      flowId: sql<string | null>`${m.meta}->>'flowId'`,
+      status: m.status,
+      n: sql<number>`count(*)::int`,
+    })
+    .from(m)
+    .where(
+      and(
+        eq(m.workspaceId, workspaceId),
+        eq(m.direction, "out"),
+        gt(m.createdAt, new Date(Date.now() - 7 * 24 * 3600_000)),
+        sql`${m.status} in ('sent', 'shadow')`,
+      ),
+    )
+    .groupBy(m.kind, sql`${m.meta}->>'flowId'`, m.status);
+  const byKey: Record<string, { sent: number; test: number }> = {};
+  for (const r of rows) {
+    const key = r.flowId ? `flow:${r.flowId}` : r.kind;
+    const c = (byKey[key] ??= { sent: 0, test: 0 });
+    if (r.status === "sent") c.sent += r.n;
+    else c.test += r.n;
+  }
+  return byKey;
+}
+
 export async function getFlowActivity(workspaceId: string, flowId: string) {
   return db()
     .select({

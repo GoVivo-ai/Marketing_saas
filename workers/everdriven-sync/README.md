@@ -42,6 +42,16 @@ docker compose up -d
 
 `data/` holds the browser profile (the live session): treat it like a password.
 
+### Automatic sign-in
+
+The portal's Microsoft sign-in has no "stay signed in", so the session ends
+after about a day. With `EVERDRIVEN_EMAIL` and `EVERDRIVEN_PASSWORD` in `.env`
+the agent signs in again by itself when that happens: at most one try an hour,
+and after 3 rejected tries it stops (so the account is never locked) until a
+person signs in once in login mode. If the portal ever asks for a verification
+code, it gives up the same way. Martech's connector alerts say when a person
+is needed. The password is never logged; `.env` stays `chmod 600`.
+
 ## What Martech sees
 
 Each job ends as **done** (with the counts) or **failed** with the reason:

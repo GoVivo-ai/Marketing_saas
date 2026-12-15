@@ -8,6 +8,15 @@ import { canUseDispatch, currentUser } from "@/lib/permissions";
 import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
 import { normalizeLanguage, normalizeMdd, normalizeName, normalizePhone } from "@/lib/dispatch/normalize";
 import { searchDriversLite, todayPacific } from "@/lib/dispatch/data";
+import {
+  autoLinkDrivers,
+  getLeadSuggestions,
+  searchLeadsToLink,
+  setDriverLead,
+  type AutoLinkResult,
+  type DriverLeadInfo,
+  type LeadSuggestion,
+} from "@/lib/dispatch/lead-link";
 
 export type ActionResult = { ok: true; id?: string } | { ok: false; message: string };
 
@@ -141,6 +150,12 @@ export async function createDriver(form: FormData): Promise<ActionResult> {
     body: leadId ? "Added to the roster from their lead" : "Added to the roster",
     authorId: g.userId,
   });
+  if (leadId)
+    await db()
+      .update(schema.drivers)
+      .set({ leadLinkVia: "manual", leadLinkedAt: new Date() })
+      .where(eq(schema.drivers.id, row.id));
+  else await linkQuietly(g.workspaceId, row.id, g.userId);
   revalidateDispatch(row.id);
   return { ok: true, id: row.id };
 }
@@ -192,8 +207,70 @@ export async function updateDriver(driverId: string, form: FormData): Promise<Ac
       authorId: g.userId,
     });
   }
+  // A phone or email added now may be the one their lead carried.
+  await linkQuietly(g.workspaceId, driverId, g.userId);
   revalidateDispatch(driverId);
   return { ok: true, id: driverId };
+}
+
+/** Links one driver to their lead if a strong match exists; never fails the edit. */
+async function linkQuietly(workspaceId: string, driverId: string, userId: string) {
+  try {
+    await autoLinkDrivers(workspaceId, { onlyDriverIds: [driverId], userId });
+  } catch (err) {
+    console.error("[dispatch] lead link failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+// ─── Lead link ───────────────────────────────────────────────────────────
+
+export async function linkDriverToLead(driverId: string, leadId: string): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const r = await setDriverLead(g.workspaceId, driverId, leadId, g.userId);
+  if (r.ok) revalidateDispatch(driverId);
+  return r;
+}
+
+export async function unlinkDriverLead(driverId: string): Promise<ActionResult> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const r = await setDriverLead(g.workspaceId, driverId, null, g.userId);
+  if (r.ok) revalidateDispatch(driverId);
+  return r;
+}
+
+export async function suggestLeadsForDriver(driverId: string): Promise<LeadSuggestion[]> {
+  const g = await guard();
+  if (!g.ok) return [];
+  const [driver] = await db()
+    .select({
+      id: schema.drivers.id,
+      name: schema.drivers.name,
+      phone: schema.drivers.phone,
+      phoneAlt: schema.drivers.phoneAlt,
+      email: schema.drivers.email,
+    })
+    .from(schema.drivers)
+    .where(and(eq(schema.drivers.id, driverId), eq(schema.drivers.workspaceId, g.workspaceId)))
+    .limit(1);
+  return driver ? getLeadSuggestions(g.workspaceId, driver) : [];
+}
+
+export async function findLeadsToLink(driverId: string, q: string): Promise<DriverLeadInfo[]> {
+  const g = await guard();
+  if (!g.ok) return [];
+  return searchLeadsToLink(g.workspaceId, q, driverId);
+}
+
+/** "Match leads now" on the Sources tab: links every driver with a phone or email match. */
+export async function runLeadMatching(): Promise<{ ok: true; result: AutoLinkResult } | { ok: false; message: string }> {
+  const g = await guard();
+  if (!g.ok) return g;
+  const { links: _links, ...result } = await autoLinkDrivers(g.workspaceId, { userId: g.userId });
+  void _links;
+  revalidateDispatch();
+  return { ok: true, result };
 }
 
 export async function searchDrivers(q: string) {

@@ -7,7 +7,7 @@ import { getDriverMessages } from "./messaging/data";
 import { db, schema } from "@/lib/db";
 import { businessDay } from "@/lib/business-time";
 import { tripBucket, type TripBucket } from "./trips";
-import { sourceFilterSql } from "./lead-link";
+import { campaignFilterSql, sourceFilterSql } from "./lead-link";
 
 export type DriverStatus = "onboarding" | "active" | "on_hold" | "inactive";
 
@@ -79,6 +79,8 @@ export interface DirectoryFilters {
   language?: string | null;
   /** A lead channel (meta_ads, website…) or "unlinked". */
   source?: string | null;
+  /** Drivers whose lead came from this campaign. */
+  campaign?: string | null;
   page?: number;
   pageSize?: number;
 }
@@ -106,6 +108,7 @@ export async function getDriverDirectory(workspaceId: string, f: DirectoryFilter
   } else if (f.status) where.push(eq(schema.drivers.status, f.status));
   if (f.language) where.push(eq(schema.drivers.language, f.language));
   if (f.source) where.push(sourceFilterSql(f.source)!);
+  if (f.campaign) where.push(campaignFilterSql(f.campaign));
 
   const cond = and(...where);
   const today = todayPacific();
@@ -125,6 +128,7 @@ export async function getDriverDirectory(workspaceId: string, f: DirectoryFilter
       hasRoutes: schema.drivers.hasRoutes,
       language: schema.drivers.language,
       eligibility: schema.drivers.eligibility,
+      campaign: sql<string | null>`(select c.name from ${schema.leads} l join ${schema.campaigns} c on c.id = l.campaign_id where l.id = ${schema.drivers.leadId})`,
       tripsToday: sql<number>`(select count(*) from ${schema.trips} t where t.driver_id = ${schema.drivers.id} and t.trip_date = ${today})`.mapWith(Number),
       absences30d: sql<number>`(select count(*) from ${schema.driverCovers} c where c.driver_id = ${schema.drivers.id} and c.affected_on >= ${since})`.mapWith(Number),
       declined30d: sql<number>`(select count(*) from ${schema.driverEvents} e where e.driver_id = ${schema.drivers.id} and e.kind = 'declined' and e.occurred_at >= ${since}::date)`.mapWith(Number),

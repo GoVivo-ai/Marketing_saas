@@ -36,6 +36,8 @@ import { TextingFlags } from "@/components/app/dispatch/messaging/texting-flags"
 import { KIND_LABEL } from "@/lib/dispatch/messaging/config";
 import { getMessagingSetup } from "@/lib/dispatch/messaging/data";
 import { getDriverPortal, weeklyPay } from "@/lib/dispatch/portal-views";
+import { getDriverLead, getLeadSuggestions } from "@/lib/dispatch/lead-link";
+import { DriverLeadLink } from "@/components/app/dispatch/driver-lead-link";
 
 export const dynamic = "force-dynamic";
 
@@ -143,8 +145,14 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
   if (!active) notFound();
   const profile = await getDriverProfile(active.id, id);
   if (!profile) notFound();
-  const { driver, lead, timeline, trips, stats, today } = profile;
-  const [session, setup, portal] = await Promise.all([auth(), getMessagingSetup(active.id), getDriverPortal(active.id, id)]);
+  const { driver, timeline, trips, stats, today } = profile;
+  const [session, setup, portal, leadInfo, suggestions] = await Promise.all([
+    auth(),
+    getMessagingSetup(active.id),
+    getDriverPortal(active.id, id),
+    driver.leadId ? getDriverLead(active.id, driver.leadId) : Promise.resolve(null),
+    driver.leadId ? Promise.resolve([]) : getLeadSuggestions(active.id, driver),
+  ]);
   const routesPay = portal.routes.filter((r) => r.driverId === driver.id).reduce((sum, r) => sum + (weeklyPay(r) ?? 0), 0);
   const initials = driver.name
     .split(/\s+/)
@@ -438,13 +446,14 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
             <CardContent>
               <dl className="divide-y">
                 <Row label="Came from">
-                  {lead ? (
-                    <Link href={`/leads?lead=${lead.id}`} className="hover:underline">
-                      Lead {lead.name ?? ""} · {format(lead.createdAt, "MMM yyyy")}
-                    </Link>
-                  ) : (
-                    <span className="text-muted-foreground">No lead linked</span>
-                  )}
+                  <DriverLeadLink
+                    driverId={driver.id}
+                    lead={leadInfo}
+                    via={driver.leadLinkVia}
+                    linkedAt={driver.leadLinkedAt}
+                    suggestions={suggestions}
+                    canEdit
+                  />
                 </Row>
                 <Row label="On roster since">{format(driver.createdAt, "MMM d, yyyy")}</Row>
                 {driver.notes && (

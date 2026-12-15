@@ -4,6 +4,7 @@ import { db, schema, isDatabaseConfigured } from "@/lib/db";
 import { cronAuthorized } from "@/lib/cron-auth";
 import { syncAlexYahApplications } from "@/lib/alexyah-sync";
 import { scorePendingLeads } from "@/lib/ai/lead-scoring";
+import { autoLinkDrivers, workspacesWithRoster } from "@/lib/dispatch/lead-link";
 
 export const maxDuration = 300;
 
@@ -33,6 +34,23 @@ export async function GET(req: NextRequest) {
     alexyah = { error: message };
   }
 
+  // Dispatch: link roster drivers to the lead they came from (phone/email),
+  // now that the night's leads are in. Cheap; only fills empty links.
+  const leadLinks: Record<string, unknown> = {};
+  try {
+    for (const wsId of await workspacesWithRoster()) {
+      try {
+        const { links: _l, ...r } = await autoLinkDrivers(wsId);
+        void _l;
+        leadLinks[wsId] = r;
+      } catch (err) {
+        leadLinks[wsId] = { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  } catch (err) {
+    console.error("[cron/post-sync] lead link failed:", err instanceof Error ? err.message : err);
+  }
+
   // Drain pending AI scores so no lead stays unscored (also retries failures).
   const connections = await db()
     .select({ workspaceId: schema.connections.workspaceId })
@@ -55,7 +73,7 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ alexyah, scored });
+  return NextResponse.json({ alexyah, leadLinks, scored });
 }
 
 export const POST = GET;

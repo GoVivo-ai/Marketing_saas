@@ -185,6 +185,8 @@ async function main() {
     const leadId = key.length === 10 ? leadByPhone.get(key) : undefined;
     if (leadId) {
       x.leadId = leadId;
+      x.leadLinkVia = "import";
+      x.leadLinkedAt = new Date();
       linked++;
     }
   }

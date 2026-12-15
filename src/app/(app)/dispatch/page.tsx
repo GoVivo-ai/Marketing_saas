@@ -13,6 +13,7 @@ import { EligibilityBadge, StatusBadge } from "@/components/app/dispatch/badges"
 import { getWorkspaceContext } from "@/lib/data";
 import { exportAccess } from "@/lib/permissions";
 import { getDispatchStats, getDriverAreas, getDriverDirectory } from "@/lib/dispatch/data";
+import { ACTIVE_LEAD_SOURCES, LEAD_SOURCE_LABELS } from "@/lib/lead-source";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,7 @@ function Stat({ label, value, hint, href, tone }: { label: string; value: React.
 export default async function DriversPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; area?: string; status?: string; language?: string; page?: string }>;
+  searchParams: Promise<{ q?: string; area?: string; status?: string; language?: string; source?: string; page?: string }>;
 }) {
   const { active } = await getWorkspaceContext();
   if (!active) return null;
@@ -43,6 +44,7 @@ export default async function DriversPage({
       area: sp.area ?? null,
       status: sp.status ?? null,
       language: sp.language ?? null,
+      source: sp.source ?? null,
       page: Math.max(1, Number(sp.page) || 1),
     }),
     getDriverAreas(active.id),
@@ -109,6 +111,17 @@ export default async function DriversPage({
                   { value: "en", label: "English" },
                 ]}
               />
+              <LeadsFilter
+                param="source"
+                icon="source"
+                title="Source"
+                allLabel="Any source"
+                activeValue={sp.source ?? null}
+                options={[
+                  ...ACTIVE_LEAD_SOURCES.map((s) => ({ value: s, label: LEAD_SOURCE_LABELS[s] })),
+                  { value: "unlinked", label: "Not linked to a lead" },
+                ]}
+              />
               <ExportMenu dataset="dispatch" access={exportMode} />
               <DriverFormDialog />
               <div className="w-full sm:w-64">
@@ -169,7 +182,7 @@ export default async function DriversPage({
               {dir.drivers.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={9} className="py-10 text-center text-sm text-muted-foreground">
-                    {q || sp.area || sp.status || sp.language ? "No drivers match." : "No drivers yet. Add one, or import the roster."}
+                    {q || sp.area || sp.status || sp.language || sp.source ? "No drivers match." : "No drivers yet. Add one, or import the roster."}
                   </TableCell>
                 </TableRow>
               )}

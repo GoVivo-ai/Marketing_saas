@@ -1431,8 +1431,14 @@ export type PortalRunStop = {
   kind: string;
   /** Facility name (a school); empty for a home. */
   name: string | null;
+  /** Street address — a school's only; a home's is never stored. */
+  address?: string | null;
   city: string | null;
   state: string | null;
+  zip?: string | null;
+  /** Trip numbers picked up / dropped off here. */
+  pickups?: number[];
+  dropoffs?: number[];
 };
 export type PortalRunTrip = {
   number: number | null;
@@ -1475,6 +1481,37 @@ export const portalRuns = pgTable(
     index("portal_run_route_idx").on(t.workspaceId, t.runDate, t.routeName),
     index("portal_run_driver_idx").on(t.driverId, t.runDate),
   ],
+);
+
+/**
+ * A run a person asked to see in full (riders' names, home addresses). The
+ * connector reads that one run from the portal and drops the answer here; the
+ * page shows it once and the answer is wiped (result → null). The row stays
+ * as a record of who looked at which run, and when.
+ */
+export type PortalLookupView = {
+  stops: { order: number; address: string; pickUp: string[]; dropOff: string[] }[];
+  passengers: string[];
+};
+export const portalLookups = pgTable(
+  "portal_lookups",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    vehicleRunId: integer("vehicle_run_id").notNull(),
+    requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
+    /** pending → working → done | error; expired when nobody read it in time. */
+    status: text("status").notNull().default("pending"),
+    result: jsonb("result").$type<PortalLookupView | null>(),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    pickedAt: timestamp("picked_at"),
+    doneAt: timestamp("done_at"),
+    readAt: timestamp("read_at"),
+  },
+  (t) => [index("portal_lookup_ws_idx").on(t.workspaceId, t.status, t.createdAt)],
 );
 
 export type PortalSyncResult = {

@@ -8,6 +8,8 @@ import { canUseDispatch, currentUser } from "@/lib/permissions";
 import { isDemoSession, DEMO_BLOCKED_MSG } from "@/lib/demo";
 import { normalizeLanguage, normalizeMdd, normalizeName, normalizePhone } from "@/lib/dispatch/normalize";
 import { searchDriversLite, todayPacific } from "@/lib/dispatch/data";
+import { getPortalRun } from "@/lib/dispatch/portal-views";
+import { readLookup, requestLookup, type LookupRequest, type LookupState } from "@/lib/dispatch/run-lookup";
 import {
   autoLinkDrivers,
   getLeadSuggestions,
@@ -339,4 +341,20 @@ export async function saveCover(coverId: string | null, form: FormData): Promise
   revalidateDispatch(driver?.id);
   if (rescue) revalidatePath(`/dispatch/drivers/${rescue.id}`);
   return { ok: true, id: id ?? undefined };
+}
+
+/** "Show addresses & names" on a run: asks the connector to read that one run from the portal. */
+export async function lookUpRun(runId: string): Promise<LookupRequest> {
+  const g = await guard();
+  if (!g.ok) return { ok: false, message: g.message };
+  const row = await getPortalRun(g.workspaceId, runId);
+  if (!row) return { ok: false, message: "That run isn't in Dispatch anymore." };
+  return requestLookup(g.workspaceId, g.userId, row.run.vehicleRunId);
+}
+
+/** Whether the portal has answered; the answer is handed over once and not kept. */
+export async function readRunLookup(lookupId: string): Promise<LookupState> {
+  const g = await guard();
+  if (!g.ok) return { status: "error", message: g.message };
+  return readLookup(g.workspaceId, g.userId, lookupId);
 }

@@ -85,8 +85,8 @@ export default async function SourcesPage() {
           <CardHeader>
             <CardTitle>By campaign</CardTitle>
             <CardDescription>
-              Campaign spend is lifetime spend as synced from the ad platform, so cost per active driver is spend ÷ active drivers
-              that came from that campaign.
+              Click a campaign to see its drivers. Spend is the campaign&apos;s lifetime spend as synced from the ad platform, so cost
+              per active driver is spend ÷ active drivers that came from that campaign.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -103,9 +103,25 @@ export default async function SourcesPage() {
               <TableBody>
                 {r.campaigns.map((c) => (
                   <TableRow key={c.campaignId}>
-                    <TableCell className="max-w-md truncate font-medium">{c.name}</TableCell>
-                    <TableCell className="text-right tabular-nums">{c.active}</TableCell>
-                    <TableCell className="text-right tabular-nums">{c.total}</TableCell>
+                    <TableCell className="max-w-md truncate">
+                      <Link href={`/dispatch?campaign=${c.campaignId}`} className="font-medium hover:text-primary hover:underline">
+                        {c.name}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {c.active ? (
+                        <Link href={`/dispatch?campaign=${c.campaignId}&status=active`} className="hover:text-primary hover:underline">
+                          {c.active}
+                        </Link>
+                      ) : (
+                        0
+                      )}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      <Link href={`/dispatch?campaign=${c.campaignId}`} className="hover:text-primary hover:underline">
+                        {c.total}
+                      </Link>
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{c.spend ? usd(c.spend) : "—"}</TableCell>
                     <TableCell className="text-right font-medium tabular-nums">{c.costPerActive ? usd(c.costPerActive) : "—"}</TableCell>
                   </TableRow>

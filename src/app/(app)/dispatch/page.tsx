@@ -114,6 +114,7 @@ export default async function DriversPage({
                 options={[
                   { value: "es", label: "Spanish" },
                   { value: "en", label: "English" },
+                  { value: "pt", label: "Portuguese" },
                 ]}
               />
               <LeadsFilter

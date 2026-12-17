@@ -27,10 +27,11 @@ export function normalizeMdd(raw: unknown): string | null {
   return /^\d+$/.test(s) ? s : null;
 }
 
-/** "es" / "en" from whatever a sheet says ("Spanish", "Español", "EN"…). */
-export function normalizeLanguage(raw: unknown): "es" | "en" | null {
+/** "es" / "en" / "pt" from whatever a sheet says ("Spanish", "Español", "EN", "Português"…). */
+export function normalizeLanguage(raw: unknown): "es" | "en" | "pt" | null {
   const s = String(raw ?? "").trim().toLowerCase();
   if (!s) return null;
+  if (s.startsWith("pt") || s.startsWith("por")) return "pt";
   if (s.startsWith("sp") || s.startsWith("es")) return "es";
   if (s.startsWith("en") || s.startsWith("in")) return "en";
   return null;

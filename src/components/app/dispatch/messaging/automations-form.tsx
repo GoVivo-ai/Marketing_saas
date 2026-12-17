@@ -117,7 +117,7 @@ function BilingualEditor({
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2.5 text-sm font-medium">
         {title}
         <span className="line-clamp-1 max-w-[60%] text-xs font-normal text-muted-foreground group-open:hidden">
-          {value.en || value.es || "Empty"}
+          {value.en || value.es || value.pt || "Empty"}
         </span>
       </summary>
       <div className="grid gap-3 border-t p-3 sm:grid-cols-2">
@@ -129,6 +129,10 @@ function BilingualEditor({
         <div className="space-y-1.5">
           <span className={lbl}>Spanish</span>
           <SmsField value={value.es} onChange={(es) => onChange({ ...value, es })} rows={5} ariaLabel={`${title} — Spanish`} />
+        </div>
+        <div className="space-y-1.5 sm:col-span-2">
+          <span className={lbl}>Portuguese (optional)</span>
+          <SmsField value={value.pt} onChange={(pt) => onChange({ ...value, pt })} rows={4} ariaLabel={`${title} — Portuguese`} />
         </div>
       </div>
     </details>
@@ -389,7 +393,8 @@ export function AutomationsForm({
             <CardDescription>
               Placeholders: <code>{"{first_name}"}</code>, <code>{"{company}"}</code>, <code>{"{pickup_time}"}</code>{" "}
               (reminders), <code>{"{end_time}"}</code> (close-trip), <code>{"{time}"}</code> (replies). Drivers with no
-              language set get both versions.
+              language set get English and Spanish; Portuguese speakers get the Portuguese version, or English and
+              Spanish when it&apos;s empty.
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-2">
@@ -398,7 +403,7 @@ export function AutomationsForm({
             <BilingualEditor title="Missed-call text" value={t.missedCall} onChange={(v) => setT({ ...t, missedCall: v })} />
             <BilingualEditor
               title="Reply to an unknown number"
-              hint="Sent in both languages — we don't know who they are."
+              hint="We don't know who they are: it goes in English and Spanish, or in Portuguese when they wrote in Portuguese."
               value={t.unregistered}
               onChange={(v) => setT({ ...t, unregistered: v })}
             />
@@ -431,7 +436,7 @@ export function AutomationsForm({
                   </Button>
                 </div>
               ))}
-              <Button size="sm" variant="outline" onClick={() => setT({ ...t, tips: [...t.tips, { en: "", es: "" }] })}>
+              <Button size="sm" variant="outline" onClick={() => setT({ ...t, tips: [...t.tips, { en: "", es: "", pt: "" }] })}>
                 <Plus className="h-3.5 w-3.5" /> Add tip
               </Button>
             </div>

@@ -100,7 +100,7 @@ function subscribeCollapsed(cb: () => void) {
 const AGENT_HREFS = new Set(["/leads", "/leads/queue", "/leads/pipeline"]);
 
 // Modules still in development (see DEV_MODULES in lib/permissions): shown
-// only to developers on the preview list, with a "dev" tag.
+// only to accounts on the preview list whose role can use them, with a "dev" tag.
 const DEV_HREFS = new Set(["/dispatch"]);
 
 // The dispatch team only works the Operations module.

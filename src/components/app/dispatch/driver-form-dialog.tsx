@@ -127,6 +127,7 @@ export function DriverFormDialog({
                 <option value="">Unknown</option>
                 <option value="es">Spanish</option>
                 <option value="en">English</option>
+                <option value="pt">Portuguese</option>
               </select>
             </label>
           </div>

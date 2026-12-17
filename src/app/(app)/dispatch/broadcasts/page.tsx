@@ -20,7 +20,8 @@ const STATUS: Record<string, { label: string; tone: string }> = {
 };
 
 function audienceLabel(a: BroadcastAudience) {
-  if (a.type === "language") return a.language === "es" ? "Spanish speakers" : "English speakers";
+  if (a.type === "language")
+    return a.language === "es" ? "Spanish speakers" : a.language === "pt" ? "Portuguese speakers" : "English speakers";
   if (a.type === "areas") return `Areas: ${(a.areas ?? []).join(", ")}`;
   if (a.type === "drivers") return `${a.driverIds?.length ?? 0} picked drivers`;
   return "Every driver";
@@ -113,7 +114,7 @@ export default async function BroadcastsPage() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <div className="grid gap-3 sm:grid-cols-2">
-                    {[b.bodyEn, b.bodyEs].map((t, i) =>
+                    {[b.bodyEn, b.bodyEs, b.bodyPt].map((t, i) =>
                       t ? (
                         <p key={i} className="line-clamp-4 rounded-md bg-muted/40 p-2.5 text-xs whitespace-pre-line">
                           {t}

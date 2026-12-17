@@ -80,7 +80,7 @@ export async function saveMessagingSetup(input: {
   if (settings.sendBatch < 1 || settings.sendBatch > 40) return { ok: false, message: "Paced sends per minute must be 1–40." };
   const templates = readTemplates(input.templates);
   const tooLong = [templates.reminder, templates.closeNudge, templates.missedCall, templates.unregistered, ...templates.tips]
-    .flatMap((t) => [t.en, t.es])
+    .flatMap((t) => [t.en, t.es, t.pt])
     .find((t) => t.length > MAX_SMS_CHARS);
   if (tooLong) return { ok: false, message: `A template is over ${MAX_SMS_CHARS} characters.` };
   await ensureRow(g.workspaceId);
@@ -197,6 +197,7 @@ export async function createBroadcast(input: {
   name: string;
   bodyEn: string;
   bodyEs: string;
+  bodyPt?: string;
   audience: BroadcastAudience;
   /** Wall time in the workspace's zone, "yyyy-MM-ddTHH:mm". */
   startLocal: string;
@@ -209,8 +210,9 @@ export async function createBroadcast(input: {
   if (!name) return { ok: false, message: "Give the broadcast a name." };
   const en = input.bodyEn.trim();
   const es = input.bodyEs.trim();
-  if (!en && !es) return { ok: false, message: "Write the message in at least one language." };
-  if (en.length > MAX_SMS_CHARS || es.length > MAX_SMS_CHARS)
+  const pt = (input.bodyPt ?? "").trim();
+  if (!en && !es) return { ok: false, message: "Write the message in English or Spanish — they're what drivers with no language set get." };
+  if (en.length > MAX_SMS_CHARS || es.length > MAX_SMS_CHARS || pt.length > MAX_SMS_CHARS)
     return { ok: false, message: `Each language must stay under ${MAX_SMS_CHARS} characters.` };
   const tz = readSettings(
     (await db().select({ s: schema.dispatchMessaging.settings }).from(schema.dispatchMessaging).where(eq(schema.dispatchMessaging.workspaceId, g.workspaceId)))[0]?.s,
@@ -221,7 +223,7 @@ export async function createBroadcast(input: {
   if (endAt && endAt <= startAt) return { ok: false, message: "It has to end after it starts." };
   const a = input.audience;
   if (!["all", "language", "areas", "drivers"].includes(a.type)) return { ok: false, message: "Pick who gets it." };
-  if (a.type === "language" && a.language !== "en" && a.language !== "es") return { ok: false, message: "Pick a language." };
+  if (a.type === "language" && !["en", "es", "pt"].includes(a.language ?? "")) return { ok: false, message: "Pick a language." };
   if (a.type === "areas" && !a.areas?.length) return { ok: false, message: "Pick at least one area." };
   if (a.type === "drivers") {
     if (!a.driverIds?.length) return { ok: false, message: "Pick at least one driver." };
@@ -244,6 +246,7 @@ export async function createBroadcast(input: {
       name,
       bodyEn: en || null,
       bodyEs: es || null,
+      bodyPt: pt || null,
       audience: a,
       startAt,
       endAt,

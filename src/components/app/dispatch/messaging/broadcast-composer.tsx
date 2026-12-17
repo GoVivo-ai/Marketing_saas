@@ -43,8 +43,9 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
   const [name, setName] = useState("");
   const [en, setEn] = useState("");
   const [es, setEs] = useState("");
+  const [pt, setPt] = useState("");
   const [type, setType] = useState<BroadcastAudience["type"]>("all");
-  const [language, setLanguage] = useState<"en" | "es">("es");
+  const [language, setLanguage] = useState<"en" | "es" | "pt">("es");
   const [pickedAreas, setPickedAreas] = useState<string[]>([]);
   const [drivers, setDrivers] = useState<PickedDriver[]>([]);
   const [pickerKey, setPickerKey] = useState(0);
@@ -57,6 +58,7 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
     setName("");
     setEn("");
     setEs("");
+    setPt("");
     setType("all");
     setPickedAreas([]);
     setDrivers([]);
@@ -76,6 +78,7 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
         name,
         bodyEn: en,
         bodyEs: es,
+        bodyPt: pt,
         audience: {
           type,
           ...(type === "language" ? { language } : {}),
@@ -98,7 +101,7 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
 
   const test = () =>
     start(async () => {
-      const body = [en.trim(), es.trim()].filter(Boolean).join("\n\n---\n\n");
+      const body = [en.trim(), es.trim(), pt.trim()].filter(Boolean).join("\n\n---\n\n");
       const res = await sendTestText(testPhone, body);
       if (res.ok) toast.success("Test sent (text only — the attachment goes with the real send).");
       else toast.error(res.message);
@@ -118,7 +121,8 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
         <DialogHeader>
           <DialogTitle>New broadcast</DialogTitle>
           <DialogDescription>
-            Each driver gets it in their language; drivers with no language set get both. It goes out paced, a few per
+            Each driver gets it in their language; drivers with no language set get English and Spanish, and so do
+            Portuguese speakers when the Portuguese box is empty. It goes out paced, a few per
             minute, and replies show up in the messages log.
           </DialogDescription>
         </DialogHeader>
@@ -141,9 +145,10 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
             {type === "language" && (
               <label className={field}>
                 <span className={lbl}>Language</span>
-                <select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "es")} className={selectClass}>
+                <select value={language} onChange={(e) => setLanguage(e.target.value as "en" | "es" | "pt")} className={selectClass}>
                   <option value="es">Spanish</option>
                   <option value="en">English</option>
+                  <option value="pt">Portuguese</option>
                 </select>
               </label>
             )}
@@ -203,6 +208,10 @@ export function BroadcastComposer({ areas, defaultStart }: { areas: string[]; de
             <div className={field}>
               <span className={lbl}>Spanish</span>
               <SmsField value={es} onChange={setEs} rows={7} ariaLabel="Spanish message" />
+            </div>
+            <div className={`${field} sm:col-span-2`}>
+              <span className={lbl}>Portuguese (optional)</span>
+              <SmsField value={pt} onChange={setPt} rows={5} ariaLabel="Portuguese message" />
             </div>
           </div>
           <p className="-mt-2 text-[11px] text-muted-foreground">

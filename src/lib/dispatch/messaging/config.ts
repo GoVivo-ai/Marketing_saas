@@ -140,10 +140,15 @@ export const DEFAULT_SETTINGS: MessagingSettings = {
   emergencyPhones: [],
 };
 
-/** A message in both languages. `{placeholders}` are filled per driver. */
+/**
+ * One message in every language we text drivers in. `{placeholders}` are
+ * filled per driver. Portuguese is optional: an empty `pt` means Portuguese
+ * speakers get what a driver with no language set gets (English + Spanish).
+ */
 export interface Bilingual {
   en: string;
   es: string;
+  pt: string;
 }
 
 export const REPLY_INTENTS = ["checking_in", "running_late", "arrived", "issue", "unknown"] as const;
@@ -164,39 +169,48 @@ export const DEFAULT_TEMPLATES: MessagingTemplates = {
   reminder: {
     en: "Hi {first_name}, this is {company}. You have a ride at {pickup_time} that hasn't been accepted yet. Do you need help with the app or with anything else to complete it? Thank you!",
     es: "Hola {first_name}, te escribe {company}. Tienes un viaje a las {pickup_time} que aun no has aceptado. Necesitas ayuda con la aplicacion o tienes algun inconveniente? Muchas gracias.",
+    pt: "Ola {first_name}, aqui e a {company}. Voce tem uma viagem as {pickup_time} que ainda nao foi aceita. Precisa de ajuda com o aplicativo ou com mais alguma coisa para fazer a viagem? Obrigado!",
   },
   closeNudge: {
     en: "Hi {first_name}, this is {company}. Your trip ending around {end_time} should be closed out. If you already marked it Completed or No Show, thank you - please ignore this. If not, please close it in the app now. Thanks!",
     es: "Hola {first_name}, te escribe {company}. Tu viaje que terminaba alrededor de las {end_time} debe cerrarse. Si ya lo marcaste como Completado o No Show, gracias - ignora este mensaje. Si no, por favor cierralo en la app ahora. Gracias!",
+    pt: "Ola {first_name}, aqui e a {company}. Sua viagem que terminava por volta das {end_time} precisa ser fechada. Se voce ja marcou como Completed ou No Show, obrigado - ignore esta mensagem. Se nao, por favor feche agora no aplicativo. Obrigado!",
   },
   missedCall: {
     en: "Hi {first_name}, we couldn't take your call - we're on another call with dispatch. Please text us here and we'll get back to you shortly.",
     es: "Hola {first_name}, no pudimos contestar tu llamada - estamos en otra llamada con dispatch. Por favor escribenos por aqui y te respondemos en breve.",
+    pt: "Ola {first_name}, nao conseguimos atender sua ligacao - estamos em outra chamada com dispatch. Por favor mande uma mensagem por aqui e respondemos em breve.",
   },
   unregistered: {
     en: "Thank you, we got your message. We will get in contact with you shortly.",
     es: "Gracias, recibimos tu mensaje. Nos pondremos en contacto contigo en breve.",
+    pt: "Obrigado, recebemos sua mensagem. Entraremos em contato com voce em breve.",
   },
   replies: {
     checking_in: {
       en: "Checked in at {time}. Have a safe shift, {first_name}!",
       es: "Registrado a las {time}. Buen turno, {first_name}!",
+      pt: "Registrado as {time}. Bom turno, {first_name}!",
     },
     running_late: {
       en: "Got it - dispatch has been notified. Drive safe, {first_name}.",
       es: "Entendido - ya avisamos a dispatch. Conduce con cuidado, {first_name}.",
+      pt: "Entendido - ja avisamos o dispatch. Dirija com cuidado, {first_name}.",
     },
     arrived: {
       en: "Arrival logged at {time}. Thanks {first_name}.",
       es: "Llegada registrada a las {time}. Gracias {first_name}.",
+      pt: "Chegada registrada as {time}. Obrigado {first_name}.",
     },
     issue: {
       en: "Dispatch has been alerted. Someone will call you within 2 minutes. Stay safe.",
       es: "Dispatch ya fue notificado. Alguien te llamara en menos de 2 minutos. Mantente seguro.",
+      pt: "O dispatch ja foi avisado. Alguem vai te ligar em menos de 2 minutos. Fique seguro.",
     },
     unknown: {
       en: "Thanks {first_name} - we got your message. Dispatch will follow up if needed.",
       es: "Gracias {first_name} - recibimos tu mensaje. Dispatch te contactara si es necesario.",
+      pt: "Obrigado {first_name} - recebemos sua mensagem. O dispatch vai entrar em contato se for preciso.",
     },
   },
   tips: [],
@@ -229,6 +243,8 @@ function readBilingual(v: unknown, fallback: Bilingual): Bilingual {
   return {
     en: typeof v.en === "string" ? v.en : fallback.en,
     es: typeof v.es === "string" ? v.es : fallback.es,
+    // Templates saved before Portuguese existed pick up the default translation.
+    pt: typeof v.pt === "string" ? v.pt : fallback.pt,
   };
 }
 
@@ -245,8 +261,8 @@ export function readTemplates(raw: unknown): MessagingTemplates {
     ) as Record<ReplyIntent, Bilingual>,
     tips: Array.isArray(src.tips)
       ? src.tips
-          .map((t) => readBilingual(t, { en: "", es: "" }))
-          .filter((t) => t.en.trim() || t.es.trim())
+          .map((t) => readBilingual(t, { en: "", es: "", pt: "" }))
+          .filter((t) => t.en.trim() || t.es.trim() || t.pt.trim())
       : [],
   };
 }

@@ -4,7 +4,7 @@ import type { Bilingual } from "./config";
 export const MAX_SMS_CHARS = 1000;
 const BOTH_SEPARATOR = "\n\n---\n\n";
 
-export type Lang = "en" | "es" | null;
+export type Lang = "en" | "es" | "pt" | null;
 
 /** Fills `{name}` placeholders; unknown ones are left as typed. */
 export function fill(template: string, vars: Record<string, string>): string {
@@ -14,14 +14,19 @@ export function fill(template: string, vars: Record<string, string>): string {
 }
 
 /**
- * The texts one driver gets for a bilingual message: theirs, or both when we
- * don't know their language. Both go as one text while it fits, else as two.
+ * The texts one driver gets for a message: theirs, or English + Spanish when
+ * we don't know their language (or there's no Portuguese version for a
+ * Portuguese speaker). Both go as one text while it fits, else as two.
  */
 export function bilingualParts(msg: Bilingual, lang: Lang, vars: Record<string, string>): string[] {
   const en = fill(msg.en, vars).trim();
   const es = fill(msg.es, vars).trim();
   if (lang === "en") return en ? [en] : es ? [es] : [];
   if (lang === "es") return es ? [es] : en ? [en] : [];
+  if (lang === "pt") {
+    const pt = fill(msg.pt ?? "", vars).trim();
+    if (pt) return [pt];
+  }
   if (!en || !es) return [en || es].filter(Boolean);
   const both = en + BOTH_SEPARATOR + es;
   return both.length <= MAX_SMS_CHARS ? [both] : [en, es];
@@ -66,6 +71,8 @@ const KEYWORDS: [Intent, string[]][] = [
       "need help", "call me", "send help",
       "accidente", "choque", "emergencia", "se descompuso", "descompuesto", "llanta ponchada",
       "varado", "herido", "lastimado", "urgente", "policia", "necesito ayuda", "llamame",
+      "acidente", "batida", "bati o carro", "quebrou", "pneu furado", "socorro", "ferido", "machucado",
+      "preciso de ajuda", "me liga", "me ligar", "liga pra mim",
     ],
   ],
   [
@@ -74,6 +81,7 @@ const KEYWORDS: [Intent, string[]][] = [
       "running late", "gonna be late", "going to be late", "be late", "i'll be late", "ill be late",
       "delayed", "behind schedule", "stuck in traffic", "traffic jam", "bad traffic",
       "voy tarde", "llego tarde", "retraso", "retrasado", "demora", "atrasado", "trafico",
+      "vou atrasar", "vou chegar atrasado", "atrasada", "atraso", "transito", "engarrafamento",
     ],
   ],
   [
@@ -82,6 +90,7 @@ const KEYWORDS: [Intent, string[]][] = [
       "arrived", "i'm here", "im here", "at pickup", "at the school", "at school", "on site",
       "at site", "at location", "at stop", "made it", "got here",
       "llegue", "ya llegue", "estoy aqui", "en el lugar", "en la escuela", "en parada",
+      "cheguei", "ja cheguei", "to aqui", "na escola", "no local", "na parada",
     ],
   ],
   [
@@ -92,6 +101,7 @@ const KEYWORDS: [Intent, string[]][] = [
       "starting my route", "on my way", "omw",
       "registrandome", "iniciando turno", "empezando turno", "comenzando ruta", "iniciando ruta",
       "en turno", "ya empece", "listo para empezar", "empezando", "en camino", "voy en camino",
+      "comecando o turno", "comecando turno", "comecando a rota", "iniciando a rota", "a caminho", "estou a caminho",
     ],
   ],
   [
@@ -102,6 +112,7 @@ const KEYWORDS: [Intent, string[]][] = [
       "have a great day", "have a good one", "good night", "goodnight", "see you", "talk soon",
       "goodbye", "ok thanks", "gracias", "de nada", "igualmente", "buen dia", "buenas noches",
       "que tengas", "nos vemos", "hasta luego", "adios", "te lo agradezco",
+      "obrigado", "obrigada", "valeu", "bom dia", "boa tarde", "boa noite", "ate logo", "ate mais", "tchau",
     ],
   ],
 ];
@@ -138,9 +149,30 @@ const SPANISH_MARKERS = new Set([
   "no puedo", "mañana", "hoy", "viaje",
 ]);
 
-export function detectLanguage(message: string): "en" | "es" {
-  if (/[áéíóúñ¿¡]/i.test(message)) return "es";
-  const words = new Set(normalizeText(message).split(" "));
-  for (const w of words) if (SPANISH_MARKERS.has(w)) return "es";
+/** Words a Spanish text wouldn't use; accents are stripped first ("não" → "nao"). */
+const PORTUGUESE_MARKERS = new Set([
+  "voce", "vc", "nao", "obrigado", "obrigada", "valeu", "estou", "vou", "cheguei", "chegar",
+  "preciso", "ajuda", "agora", "hoje", "amanha", "viagem", "corrida", "rota", "motorista", "oi",
+  "ola", "bom", "boa", "sim", "tudo", "bem", "transito", "atrasar", "posso", "consigo",
+  "meu", "minha", "obg", "tchau", "escola", "pra", "com", "uma", "isso", "ja",
+]);
+
+/**
+ * Best guess at what a driver wrote in. Letters settle it when present
+ * (ã õ ç ê ô are Portuguese, ñ ¿ ¡ Spanish); otherwise the side with more
+ * telltale words wins, and a plain text with none of them is English.
+ */
+export function detectLanguage(message: string): "en" | "es" | "pt" {
+  if (/[ãõçêô]/i.test(message)) return "pt";
+  if (/[ñ¿¡]/i.test(message)) return "es";
+  const words = normalizeText(message).split(/[^a-z0-9]+/);
+  let es = 0;
+  let pt = 0;
+  for (const w of words) {
+    if (SPANISH_MARKERS.has(w)) es++;
+    if (PORTUGUESE_MARKERS.has(w)) pt++;
+  }
+  if (pt > es) return "pt";
+  if (es > 0 || /[áéíóú]/i.test(message)) return "es";
   return "en";
 }

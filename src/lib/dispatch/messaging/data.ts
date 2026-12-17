@@ -141,6 +141,7 @@ export async function getBroadcasts(workspaceId: string) {
       name: b.name,
       bodyEn: b.bodyEn,
       bodyEs: b.bodyEs,
+      bodyPt: b.bodyPt,
       audience: b.audience,
       attachmentName: b.attachmentName,
       startAt: b.startAt,

@@ -51,6 +51,84 @@ function ColorSwatch({ name, defaultValue }: { name: string; defaultValue: strin
   );
 }
 
+/**
+ * How a stage treats its leads: shown in the queue, held until a callback, or
+ * collecting the ones that never answer (which rules out the other two).
+ */
+function StageRules({ stage: s }: { stage: Stage }) {
+  const [noAnswer, setNoAnswer] = useState(s.noAnswerAfter != null);
+  return (
+    <>
+      {!noAnswer && (
+        <>
+          <label
+            className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground"
+            title="Checked: leads in this stage show up in the contact queue. Uncheck for stages handled elsewhere (e.g. compliance onboarding) so their leads stop resurfacing as follow-ups."
+          >
+            <input
+              type="checkbox"
+              name={`workable:${s.id}`}
+              defaultChecked={s.workable}
+              className="h-3.5 w-3.5 accent-primary"
+            />
+            Queue
+          </label>
+          <label
+            className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground"
+            title="Checked: a holding stage (e.g. Future Follow-Up). Leads moved here wait until their callback date, then come back to the queue as a due follow-up. Never climbed automatically."
+          >
+            <input
+              type="checkbox"
+              name={`parked:${s.id}`}
+              defaultChecked={s.parked}
+              className="h-3.5 w-3.5 accent-primary"
+            />
+            Hold
+          </label>
+        </>
+      )}
+      <label
+        className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground"
+        title="Checked: leads move here by themselves after this many unanswered calls in a row, and leave the contact queue. They come back if they answer, or when a scheduled callback is due."
+      >
+        <input
+          type="checkbox"
+          name={`noAnswer:${s.id}`}
+          checked={noAnswer}
+          onChange={(e) => setNoAnswer(e.target.checked)}
+          className="h-3.5 w-3.5 accent-primary"
+        />
+        No answer
+      </label>
+      {noAnswer && (
+        <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+          after
+          <Input
+            type="number"
+            min={1}
+            name={`noAnswerAfter:${s.id}`}
+            defaultValue={s.noAnswerAfter ?? 6}
+            className="h-7 w-14 px-1.5 text-xs"
+            required
+            aria-label="Unanswered calls before a lead moves here"
+          />
+          calls in
+          <Input
+            type="number"
+            min={1}
+            name={`noAnswerHours:${s.id}`}
+            defaultValue={s.noAnswerWindowHours ?? ""}
+            placeholder="any"
+            className="h-7 w-14 px-1.5 text-xs"
+            aria-label="Hours those calls must fall within (blank for any time)"
+          />
+          hours
+        </span>
+      )}
+    </>
+  );
+}
+
 export function StageManager({
   workspaceId,
   stages,
@@ -115,30 +193,7 @@ export function StageManager({
                   </option>
                 ))}
               </select>
-              <label
-                className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground"
-                title="Checked: leads in this stage show up in the contact queue. Uncheck for stages handled elsewhere (e.g. compliance onboarding) so their leads stop resurfacing as follow-ups."
-              >
-                <input
-                  type="checkbox"
-                  name={`workable:${s.id}`}
-                  defaultChecked={s.workable}
-                  className="h-3.5 w-3.5 accent-primary"
-                />
-                Queue
-              </label>
-              <label
-                className="flex shrink-0 cursor-pointer items-center gap-1 text-xs text-muted-foreground"
-                title="Checked: a holding stage (e.g. Future Follow-Up). Leads moved here wait until their callback date, then come back to the queue as a due follow-up. Never climbed automatically."
-              >
-                <input
-                  type="checkbox"
-                  name={`parked:${s.id}`}
-                  defaultChecked={s.parked}
-                  className="h-3.5 w-3.5 accent-primary"
-                />
-                Hold
-              </label>
+              <StageRules stage={s} />
 
               <div className="ml-auto flex items-center gap-0.5">
                 <Button

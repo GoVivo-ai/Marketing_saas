@@ -18,7 +18,7 @@
  * linked again, and two unlinked drivers matching the same lead are left for
  * a person to decide.
  */
-import { and, desc, eq, ilike, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import { deriveLeadSource, leadSourceLabel, type LeadSource } from "@/lib/lead-source";
 import { normalizeName, normalizePhone } from "./normalize";
@@ -649,12 +649,27 @@ export interface ReviewRow {
   candidates: { leadId: string; name: string | null; source: string; createdAt: Date }[];
 }
 
+/** The window the campaign table covers. */
+export const SPEND_PERIODS = {
+  "30d": { label: "Last 30 days", days: 30 },
+  "90d": { label: "Last 90 days", days: 90 },
+  "12m": { label: "Last 12 months", days: 365 },
+  all: { label: "All time", days: null },
+} as const;
+export type SpendPeriod = keyof typeof SPEND_PERIODS;
+export const DEFAULT_SPEND_PERIOD: SpendPeriod = "90d";
+
 /**
  * Where the roster came from: drivers by acquisition channel and by Meta
- * campaign (with the campaign's lifetime spend → cost per active driver),
- * plus the unlinked drivers that have a same-name lead waiting for review.
+ * campaign, plus the unlinked drivers that have a same-name lead waiting for
+ * review. The campaign table covers one period: what each campaign spent in
+ * it, and the drivers whose lead came in during it — so cost per active
+ * driver compares money and drivers from the same window.
  */
-export async function getSourceReport(workspaceId: string) {
+export async function getSourceReport(workspaceId: string, period: SpendPeriod = DEFAULT_SPEND_PERIOD) {
+  const days = SPEND_PERIODS[period].days;
+  const since = days === null ? null : new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const sinceDay = since ? since.toISOString().slice(0, 10) : null;
   const d = db();
   const rows = await d
     .select({
@@ -665,6 +680,7 @@ export async function getSourceReport(workspaceId: string) {
       formSource: sql<string | null>`${schema.leads.formData}->>'source'`,
       campaignId: schema.leads.campaignId,
       campaign: schema.campaigns.name,
+      leadAt: schema.leads.createdAt,
     })
     .from(schema.drivers)
     .leftJoin(schema.leads, eq(schema.leads.id, schema.drivers.leadId))
@@ -693,7 +709,7 @@ export async function getSourceReport(workspaceId: string) {
     else if (r.status === "onboarding") row.onboarding++;
     else if (r.status === "on_hold") row.onHold++;
     else row.inactive++;
-    if (r.campaignId) {
+    if (r.campaignId && (!since || (r.leadAt && r.leadAt >= since))) {
       const c =
         byCampaign.get(r.campaignId) ??
         byCampaign
@@ -704,24 +720,39 @@ export async function getSourceReport(workspaceId: string) {
     }
   }
 
-  const campaignIds = [...byCampaign.keys()];
-  if (campaignIds.length) {
-    const spend = await d
-      .select({ campaignId: schema.metricsDaily.campaignId, spend: sql<string>`sum(${schema.metricsDaily.spend})` })
-      .from(schema.metricsDaily)
-      .where(and(eq(schema.metricsDaily.workspaceId, workspaceId), inArray(schema.metricsDaily.campaignId, campaignIds)))
-      .groupBy(schema.metricsDaily.campaignId);
-    for (const s of spend) {
-      const c = byCampaign.get(s.campaignId)!;
-      c.spend = Number(s.spend ?? 0);
-      c.costPerActive = c.active > 0 && c.spend > 0 ? c.spend / c.active : null;
-    }
+  // Every campaign that spent in the period shows up, even with no driver
+  // yet: money that hasn't turned into drivers is part of the picture.
+  const spend = await d
+    .select({
+      campaignId: schema.metricsDaily.campaignId,
+      name: schema.campaigns.name,
+      spend: sql<string>`sum(${schema.metricsDaily.spend})`,
+    })
+    .from(schema.metricsDaily)
+    .innerJoin(schema.campaigns, eq(schema.campaigns.id, schema.metricsDaily.campaignId))
+    .where(
+      and(
+        eq(schema.metricsDaily.workspaceId, workspaceId),
+        sinceDay ? gte(schema.metricsDaily.date, sinceDay) : undefined,
+      ),
+    )
+    .groupBy(schema.metricsDaily.campaignId, schema.campaigns.name);
+  for (const s of spend) {
+    const amount = Number(s.spend ?? 0);
+    if (amount <= 0 && !byCampaign.has(s.campaignId)) continue;
+    const c =
+      byCampaign.get(s.campaignId) ??
+      byCampaign
+        .set(s.campaignId, { campaignId: s.campaignId, name: s.name, active: 0, total: 0, spend: 0, costPerActive: null })
+        .get(s.campaignId)!;
+    c.spend = amount;
   }
+  for (const c of byCampaign.values()) c.costPerActive = c.active > 0 && c.spend > 0 ? c.spend / c.active : null;
 
   const sources = [...bySource.values()].sort(
     (a, b) => Number(a.source === "unlinked") - Number(b.source === "unlinked") || b.active - a.active || b.total - a.total,
   );
-  const campaigns = [...byCampaign.values()].sort((a, b) => b.active - a.active || b.total - a.total);
+  const campaigns = [...byCampaign.values()].sort((a, b) => b.active - a.active || b.total - a.total || b.spend - a.spend);
   const total = rows.length;
   const linked = rows.filter((r) => r.leadId).length;
 
@@ -763,7 +794,9 @@ export async function getSourceReport(workspaceId: string) {
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  return { total, linked, sources, campaigns, review };
+  const activeTotal = rows.filter((r) => r.status === "active").length;
+  const activeLinked = rows.filter((r) => r.status === "active" && r.leadId).length;
+  return { total, linked, activeTotal, activeLinked, period, sources, campaigns, review };
 }
 
 /** Drivers whose lead came from one campaign — the roster's "Campaign" filter. */

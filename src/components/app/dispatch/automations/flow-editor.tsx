@@ -85,7 +85,7 @@ function defaultTrigger(type: TriggerType): FlowTrigger {
 function defaultAction(type: ActionType): FlowAction {
   switch (type) {
     case "text_driver":
-      return { type, message: { en: "", es: "" }, delayMinutes: 0 };
+      return { type, message: { en: "", es: "", pt: "" }, delayMinutes: 0 };
     case "notify_team":
       return { type, message: "" };
     case "text_phones":
@@ -116,7 +116,7 @@ export const FLOW_TEMPLATES: { title: string; blurb: string; draft: Omit<FlowDra
     blurb: "Reply right away and post what they wrote to the team chat.",
     draft: {
       name: "HELP keyword",
-      trigger: { type: "text_received", match: "keywords", keywords: ["help", "ayuda"], replaceAutoReply: true },
+      trigger: { type: "text_received", match: "keywords", keywords: ["help", "ayuda", "ajuda"], replaceAutoReply: true },
       conditions: DEFAULT_CONDITIONS,
       actions: [
         {
@@ -124,6 +124,7 @@ export const FLOW_TEMPLATES: { title: string; blurb: string; draft: Omit<FlowDra
           message: {
             en: "Got it {first_name}, someone from dispatch will call you shortly.",
             es: "Recibido {first_name}, alguien de dispatch te llamara en breve.",
+            pt: "Recebido {first_name}, alguem do dispatch vai te ligar em breve.",
           },
           delayMinutes: 0,
         },
@@ -156,6 +157,7 @@ export const FLOW_TEMPLATES: { title: string; blurb: string; draft: Omit<FlowDra
           message: {
             en: "Thanks for another week on the road, {first_name}. Have a great weekend! - {company}",
             es: "Gracias por otra semana en la ruta, {first_name}. Buen fin de semana! - {company}",
+            pt: "Obrigado por mais uma semana na rota, {first_name}. Bom fim de semana! - {company}",
           },
           delayMinutes: 0,
         },
@@ -220,7 +222,7 @@ export function flowSentence(f: Pick<FlowDraft, "trigger" | "actions">): string 
 function conditionSummary(c: FlowConditions, cooldown: number): string {
   const parts = [
     c.driverStatuses.length ? `${c.driverStatuses.join(" or ")} drivers` : null,
-    c.languages.length ? c.languages.map((l) => (l === "es" ? "Spanish" : "English")).join(" or ") + " speakers" : null,
+    c.languages.length ? c.languages.map((l) => (l === "es" ? "Spanish" : l === "pt" ? "Portuguese" : "English")).join(" or ") + " speakers" : null,
     c.areas.length ? `in ${c.areas.join(", ")}` : null,
     c.requireMdd ? "on the portal" : null,
     c.weekdays.length ? days(c.weekdays) : null,
@@ -362,7 +364,7 @@ function ConditionsEditor({
       </div>
       <div className={row}>
         <span className={lbl}>Language</span>
-        <Chips label="Language" options={["en", "es"]} value={c.languages} onChange={(languages) => onChange({ ...c, languages })} render={(o) => (o === "es" ? "Spanish" : "English")} />
+        <Chips label="Language" options={["en", "es", "pt"]} value={c.languages} onChange={(languages) => onChange({ ...c, languages })} render={(o) => (o === "es" ? "Spanish" : o === "pt" ? "Portuguese" : "English")} />
       </div>
       {areas.length > 0 && (
         <div className={row}>

@@ -131,7 +131,7 @@ export function BuiltInEditor({
               <details key={k} className="group rounded-lg border">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-2.5 text-sm font-medium">
                   {REPLY_TITLE[k]}
-                  <span className="line-clamp-1 max-w-[55%] text-xs font-normal text-muted-foreground group-open:hidden">{t.replies[k].en || t.replies[k].es || "Empty"}</span>
+                  <span className="line-clamp-1 max-w-[55%] text-xs font-normal text-muted-foreground group-open:hidden">{t.replies[k].en || t.replies[k].es || t.replies[k].pt || "Empty"}</span>
                 </summary>
                 <div className="space-y-2 border-t p-3">
                   <BilingualFields label={REPLY_TITLE[k]} rows={3} value={t.replies[k]} onChange={(v) => setT({ replies: { ...t.replies, [k]: v } })} />
@@ -144,7 +144,7 @@ export function BuiltInEditor({
                 <span className="line-clamp-1 max-w-[55%] text-xs font-normal text-muted-foreground group-open:hidden">{t.unregistered.en || "Empty"}</span>
               </summary>
               <div className="space-y-2 border-t p-3">
-                <p className="text-xs text-muted-foreground">Sent in both languages, since we don&apos;t know who they are.</p>
+                <p className="text-xs text-muted-foreground">We don&apos;t know who they are: it goes in English and Spanish, or in Portuguese when they wrote in Portuguese.</p>
                 <BilingualFields label="Unknown number" rows={3} value={t.unregistered} onChange={(unregistered) => setT({ unregistered })} />
               </div>
             </details>
@@ -239,7 +239,7 @@ export function BuiltInEditor({
               </div>
             ))}
             {canManage && (
-              <Button type="button" size="sm" variant="outline" onClick={() => setT({ tips: [...t.tips, { en: "", es: "" }] })}>
+              <Button type="button" size="sm" variant="outline" onClick={() => setT({ tips: [...t.tips, { en: "", es: "", pt: "" }] })}>
                 <Plus className="h-3.5 w-3.5" /> Add a tip
               </Button>
             )}

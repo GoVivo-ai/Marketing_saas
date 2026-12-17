@@ -204,7 +204,7 @@ export function Sentence({ children }: { children: React.ReactNode }) {
   return <p className="flex flex-wrap items-center gap-y-1.5 text-sm leading-8">{children}</p>;
 }
 
-/** The same message in English and Spanish, side by side. */
+/** The same message in English and Spanish, side by side, plus optional Portuguese below. */
 export function BilingualFields({ value, onChange, label, rows = 4 }: { value: Bilingual; onChange: (b: Bilingual) => void; label: string; rows?: number }) {
   return (
     <div className="grid gap-3 md:grid-cols-2">
@@ -215,6 +215,10 @@ export function BilingualFields({ value, onChange, label, rows = 4 }: { value: B
       <div className="space-y-1.5">
         <span className="text-xs font-medium text-muted-foreground">Spanish</span>
         <SmsField value={value.es} onChange={(es) => onChange({ ...value, es })} rows={rows} ariaLabel={`${label}, Spanish`} />
+      </div>
+      <div className="space-y-1.5 md:col-span-2">
+        <span className="text-xs font-medium text-muted-foreground">Portuguese (optional, empty sends English and Spanish)</span>
+        <SmsField value={value.pt} onChange={(pt) => onChange({ ...value, pt })} rows={Math.max(2, rows - 1)} ariaLabel={`${label}, Portuguese`} />
       </div>
     </div>
   );

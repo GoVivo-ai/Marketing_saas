@@ -80,7 +80,7 @@ export const TRIGGER_INFO: Record<TriggerType, { label: string; hint: string }> 
 };
 
 export const ACTION_INFO: Record<ActionType, { label: string; hint: string }> = {
-  text_driver: { label: "Text the driver", hint: "In their language, or both when unknown." },
+  text_driver: { label: "Text the driver", hint: "In their language; English and Spanish when unknown or when there's no Portuguese text." },
   notify_team: { label: "Post to the team chat", hint: "The dispatch chat set in Automations." },
   text_phones: { label: "Text other phones", hint: "Supervisors, an on-call phone…" },
   add_note: { label: "Add a note to the driver", hint: "Shows on their profile timeline." },
@@ -110,7 +110,7 @@ const int = (v: unknown, min: number, max: number, fallback: number) =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : fallback;
 const days = (v: unknown) => [...new Set((Array.isArray(v) ? v : []).filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
 const clock = (v: unknown) => (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : "");
-const bilingual = (v: unknown): Bilingual => (isObj(v) ? { en: str(v.en), es: str(v.es) } : { en: "", es: "" });
+const bilingual = (v: unknown): Bilingual => (isObj(v) ? { en: str(v.en), es: str(v.es), pt: str(v.pt) } : { en: "", es: "", pt: "" });
 
 export function readTrigger(v: unknown): FlowTrigger {
   const t = isObj(v) ? v : {};
@@ -168,7 +168,7 @@ export function readConditions(v: unknown): FlowConditions {
   const c = isObj(v) ? v : {};
   return {
     driverStatuses: strs(c.driverStatuses, 5).filter((s) => ["active", "onboarding", "inactive"].includes(s)),
-    languages: strs(c.languages, 2).filter((s) => s === "en" || s === "es"),
+    languages: strs(c.languages, 3).filter((s) => s === "en" || s === "es" || s === "pt"),
     areas: strs(c.areas, 30),
     requireMdd: c.requireMdd === true,
     weekdays: days(c.weekdays),

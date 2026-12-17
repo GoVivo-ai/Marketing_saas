@@ -8,6 +8,11 @@ import { assertNotDemo } from "@/lib/demo";
 
 const PALETTE = ["#011640", "#026a60", "#04d98b", "#2bbf9a", "#64dc54", "#f2e205"];
 
+const positiveInt = (v: FormDataEntryValue | null): number | null => {
+  const n = Number.parseInt(String(v ?? ""), 10);
+  return Number.isFinite(n) && n > 0 && n <= 10_000 ? n : null;
+};
+
 function revalidate() {
   revalidatePath("/leads/pipeline");
   revalidatePath("/leads");
@@ -64,21 +69,34 @@ export async function saveStages(formData: FormData) {
     const rawKind = String(formData.get(`kind:${s.id}`) ?? "").trim();
     const kind = ["open", "won", "lost"].includes(rawKind) ? rawKind : s.kind;
     // Checkbox: present = agents keep working leads here (contact queue).
-    const workable = formData.has(`workable:${s.id}`);
+    const queued = formData.has(`workable:${s.id}`);
     // Checkbox: present = a holding stage; leads wait here until their
     // callback date, then return to the queue.
-    const parked = formData.has(`parked:${s.id}`);
+    const held = formData.has(`parked:${s.id}`);
+    // No-answer stage: how many unanswered calls send a lead here, and
+    // optionally within how many hours. It is out of the queue on its own, so
+    // it stays `workable` (not workable = Contractor Compliance) and never holds.
+    const noAnswerAfter =
+      kind === "open" && formData.has(`noAnswer:${s.id}`)
+        ? (positiveInt(formData.get(`noAnswerAfter:${s.id}`)) ?? s.noAnswerAfter ?? 6)
+        : null;
+    const noAnswerWindowHours =
+      noAnswerAfter != null ? positiveInt(formData.get(`noAnswerHours:${s.id}`)) : null;
+    const workable = noAnswerAfter != null || queued;
+    const parked = noAnswerAfter == null && held;
     if (!name) continue; // never blank out a stage name
     if (
       name !== s.name ||
       color !== s.color ||
       kind !== s.kind ||
       workable !== s.workable ||
-      parked !== s.parked
+      parked !== s.parked ||
+      noAnswerAfter !== s.noAnswerAfter ||
+      noAnswerWindowHours !== s.noAnswerWindowHours
     ) {
       await db()
         .update(schema.stages)
-        .set({ name, color, kind, workable, parked })
+        .set({ name, color, kind, workable, parked, noAnswerAfter, noAnswerWindowHours })
         .where(eq(schema.stages.id, s.id));
     }
   }

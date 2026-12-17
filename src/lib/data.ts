@@ -1584,6 +1584,10 @@ export interface Stage {
   workable: boolean;
   /** Holding stage: leads wait here until their callback date. */
   parked: boolean;
+  /** No-answer stage: leads land here after this many unanswered calls. */
+  noAnswerAfter: number | null;
+  /** Only calls from the last N hours count (null = no time limit). */
+  noAnswerWindowHours: number | null;
   position: number;
 }
 
@@ -1972,6 +1976,8 @@ export async function getPipeline(
       kind: schema.stages.kind,
       workable: schema.stages.workable,
       parked: schema.stages.parked,
+      noAnswerAfter: schema.stages.noAnswerAfter,
+      noAnswerWindowHours: schema.stages.noAnswerWindowHours,
       position: schema.stages.position,
     })
     .from(schema.stages)
@@ -2236,6 +2242,8 @@ function queueCandidateWhere(workspaceId: string) {
       and(
         eq(schema.stages.kind, "open"),
         or(eq(schema.stages.workable, true), eq(schema.stages.parked, true)),
+        // No-answer stage: out of the queue, unless someone booked a callback.
+        or(isNull(schema.stages.noAnswerAfter), isNotNull(schema.leads.callBackAt)),
       ),
     ),
   );
@@ -2767,14 +2775,16 @@ export async function getFunnelReport(
       name: schema.stages.name,
       color: schema.stages.color,
       kind: schema.stages.kind,
+      noAnswerAfter: schema.stages.noAnswerAfter,
       position: schema.stages.position,
     })
     .from(schema.stages)
     .where(eq(schema.stages.workspaceId, workspaceId))
     .orderBy(asc(schema.stages.position));
-  // The funnel path: open stages in order, then the won stage.
+  // The funnel path: open stages in order, then the won stage. The no-answer
+  // stage is a side exit, not a step: its leads count as worked, no further.
   const path = [
-    ...stages.filter((s) => s.kind === "open"),
+    ...stages.filter((s) => s.kind === "open" && s.noAnswerAfter == null),
     ...stages.filter((s) => s.kind === "won").slice(0, 1),
   ];
   const positionById = new Map(stages.map((s) => [s.id, s.position]));
@@ -2838,10 +2848,15 @@ export async function getFunnelReport(
   const lostIds = new Set(
     stages.filter((s) => s.kind === "lost").map((s) => s.id),
   );
+  const noAnswerIds = new Set(
+    stages.filter((s) => s.noAnswerAfter != null).map((s) => s.id),
+  );
   const maxPos = new Map<string, number>();
   const bump = (leadId: string, stageId: unknown) => {
     if (typeof stageId !== "string" || lostIds.has(stageId)) return;
-    const pos = positionById.get(stageId);
+    const pos = noAnswerIds.has(stageId)
+      ? path[1]?.position
+      : positionById.get(stageId);
     if (pos == null) return;
     const prev = maxPos.get(leadId);
     if (prev == null || pos > prev) maxPos.set(leadId, pos);

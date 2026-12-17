@@ -1459,7 +1459,27 @@ export function ContactQueue({
       <LeadDetailSheet
         lead={detail}
         onClose={() => setDetail(null)}
-        onPatch={(patch) => setDetail((d) => (d ? { ...d, ...patch } : d))}
+        onPatch={(patch) => {
+          setDetail((d) => (d ? { ...d, ...patch } : d));
+          // The queue keeps its own copy of the leads, so router.refresh()
+          // doesn't reach the card: carry contact edits over by hand. LeadRow
+          // uses "—" for an empty phone/email; QueueItem uses null.
+          const id = detail?.id;
+          const { name, phone, email } = patch;
+          if (!id || (name ?? phone ?? email) === undefined) return;
+          const apply = (x: QueueItem): QueueItem =>
+            x.id !== id
+              ? x
+              : {
+                  ...x,
+                  ...(name !== undefined && { name }),
+                  ...(phone !== undefined && { phone: phone === "—" ? null : phone }),
+                  ...(email !== undefined && { email: email === "—" ? null : email }),
+                };
+          setItems((list) => list.map(apply));
+          setWorked((list) => list.map((w) => ({ ...w, item: apply(w.item) })));
+          setLastEvent((e) => (e ? { ...e, item: apply(e.item) } : e));
+        }}
         onStageChange={(leadId) => {
           // The agent just placed the lead somewhere on the pipeline — that
           // decision IS the work, so the lead leaves today's queue instead of

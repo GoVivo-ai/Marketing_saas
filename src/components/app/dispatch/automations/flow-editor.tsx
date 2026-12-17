@@ -66,7 +66,7 @@ export const ACTION_ICON: Record<ActionType, typeof Clock> = {
   add_note: StickyNote,
 };
 
-function defaultTrigger(type: TriggerType): FlowTrigger {
+export function defaultTrigger(type: TriggerType): FlowTrigger {
   switch (type) {
     case "text_received":
       return { type, match: "keywords", keywords: [], replaceAutoReply: true };
@@ -82,7 +82,7 @@ function defaultTrigger(type: TriggerType): FlowTrigger {
       return { type, weekdays: [1, 2, 3, 4, 5], time: "09:00" };
   }
 }
-function defaultAction(type: ActionType): FlowAction {
+export function defaultAction(type: ActionType): FlowAction {
   switch (type) {
     case "text_driver":
       return { type, message: { en: "", es: "", pt: "" }, delayMinutes: 0 };
@@ -219,7 +219,7 @@ export function flowSentence(f: Pick<FlowDraft, "trigger" | "actions">): string 
   const acts = f.actions.map((a) => ACTION_VERB[a.type]);
   return `${triggerSentence(f.trigger)} → ${acts.length ? acts.join(", then ") : "nothing yet"}`;
 }
-function conditionSummary(c: FlowConditions, cooldown: number): string {
+export function conditionSummary(c: FlowConditions, cooldown: number): string {
   const parts = [
     c.driverStatuses.length ? `${c.driverStatuses.join(" or ")} drivers` : null,
     c.languages.length ? c.languages.map((l) => (l === "es" ? "Spanish" : l === "pt" ? "Portuguese" : "English")).join(" or ") + " speakers" : null,
@@ -235,7 +235,7 @@ function conditionSummary(c: FlowConditions, cooldown: number): string {
 
 // ─── Editors ────────────────────────────────────────────────────────────
 
-function TriggerPicker({ value, onChange }: { value: TriggerType; onChange: (t: TriggerType) => void }) {
+export function TriggerPicker({ value, onChange }: { value: TriggerType; onChange: (t: TriggerType) => void }) {
   return (
     <div className="grid gap-1.5 sm:grid-cols-2" role="radiogroup" aria-label="When">
       {TRIGGER_TYPES.map((k) => {
@@ -265,7 +265,7 @@ function TriggerPicker({ value, onChange }: { value: TriggerType; onChange: (t: 
   );
 }
 
-function TriggerDetails({ t, onChange }: { t: FlowTrigger; onChange: (t: FlowTrigger) => void }) {
+export function TriggerDetails({ t, onChange }: { t: FlowTrigger; onChange: (t: FlowTrigger) => void }) {
   switch (t.type) {
     case "text_received":
       return (
@@ -341,7 +341,7 @@ function TriggerDetails({ t, onChange }: { t: FlowTrigger; onChange: (t: FlowTri
   }
 }
 
-function ConditionsEditor({
+export function ConditionsEditor({
   c,
   cooldown,
   areas,
@@ -403,7 +403,7 @@ function ConditionsEditor({
   );
 }
 
-function ActionEditor({ a, onChange }: { a: FlowAction; onChange: (a: FlowAction) => void }) {
+export function ActionEditor({ a, onChange }: { a: FlowAction; onChange: (a: FlowAction) => void }) {
   if (a.type === "text_driver")
     return (
       <div className="space-y-3">
@@ -470,32 +470,12 @@ export function FlowEditor({
   hasTeamChat: boolean;
   lastFiredAt: Date | null;
 }) {
-  const [preview, setPreview] = useState<FlowPreview | null>(null);
-  const [activity, setActivity] = useState<Activity | null>(null);
-  const [busy, setBusy] = useState<"preview" | "activity" | null>(null);
   // A saved automation shows only its trigger; picking another is one click away.
   const [picking, setPicking] = useState(!draft.id);
-  const edit = (patch: Partial<FlowDraft>) => {
-    onChange({ ...draft, ...patch });
-    setPreview(null);
-  };
+  const edit = (patch: Partial<FlowDraft>) => onChange({ ...draft, ...patch });
   const t = draft.trigger;
   const eventTrigger = t.type === "text_received" || t.type === "missed_call";
   const problems = flowProblems(draft);
-
-  const runPreview = async () => {
-    setBusy("preview");
-    const r = await previewFlow(draft);
-    setBusy(null);
-    if (!r.ok) return void toast.error(r.message);
-    setPreview(r.preview);
-  };
-  const loadActivity = async () => {
-    if (!draft.id) return;
-    setBusy("activity");
-    setActivity(await flowActivity(draft.id));
-    setBusy(null);
-  };
 
   return (
     <fieldset disabled={!canManage} className="space-y-7">
@@ -608,74 +588,106 @@ export function FlowEditor({
         />
       </Fold>
 
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold">Try it</h3>
-            <p className="text-xs text-muted-foreground">See who it would reach with today&apos;s data. Nothing is sent.</p>
-          </div>
-          <div className="flex gap-2">
-            <Button type="button" size="sm" variant="outline" onClick={runPreview} disabled={busy !== null}>
-              {busy === "preview" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />} Preview
-            </Button>
-            {draft.id && (
-              <Button type="button" size="sm" variant="ghost" onClick={loadActivity} disabled={busy !== null}>
-                {busy === "activity" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} What it sent
-              </Button>
-            )}
-          </div>
-        </div>
-        {preview && (
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">
-              {preview.scope}: <span className="font-medium text-foreground">{preview.total === 0 ? "it wouldn't run" : `it would run ${preview.total} ${preview.total === 1 ? "time" : "times"}`}</span>
-              {preview.total > preview.items.length ? ` (first ${preview.items.length} shown)` : ""}.
-            </p>
-            {preview.items.length > 0 && (
-              <ul className="divide-y rounded-lg border text-sm">
-                {preview.items.map((it, k) => (
-                  <li key={k} className="flex items-baseline gap-3 px-3 py-1.5">
-                    <span className="w-16 shrink-0 text-xs text-muted-foreground tabular-nums">{it.when}</span>
-                    <span className="min-w-0 flex-1">
-                      <span className="font-medium">{it.who}</span>
-                      {it.detail && <span className="text-muted-foreground"> · {it.detail}</span>}
-                    </span>
-                    {it.note && <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400">{it.note}</span>}
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {activity && (
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">
-              Its latest messages{lastFiredAt ? ` · last ran ${lastFiredAt.toLocaleString()}` : ""}.
-            </p>
-            {activity.length === 0 ? (
-              <p className="text-sm text-muted-foreground">It hasn&apos;t run yet.</p>
-            ) : (
-              <ul className="divide-y rounded-lg border text-sm">
-                {activity.map((m) => (
-                  <li key={m.id} className="flex items-baseline gap-3 px-3 py-1.5">
-                    <span className="w-28 shrink-0 text-xs text-muted-foreground tabular-nums">
-                      {m.createdAt.toLocaleString([], { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">
-                      <span className="font-medium">{m.channel === "chat" ? "Team chat" : m.channel === "note" ? `Note · ${m.driverName ?? ""}` : (m.driverName ?? m.phone)}</span>
-                      <span className="text-muted-foreground"> · {m.body}</span>
-                    </span>
-                    <MessageStatus status={m.status} error={m.error} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </section>
+      <FlowTryIt draft={draft} lastFiredAt={lastFiredAt} />
 
       {draft.mode !== "off" && problems.length > 0 && <Warn>Before it can run: {problems.join(" ")}</Warn>}
     </fieldset>
+  );
+}
+
+/** "Try it": who the draft would reach with today's data, and what a saved flow already sent. */
+export function FlowTryIt({ draft, lastFiredAt }: { draft: FlowDraft; lastFiredAt: Date | null }) {
+  const [preview, setPreview] = useState<FlowPreview | null>(null);
+  const [activity, setActivity] = useState<Activity | null>(null);
+  const [busy, setBusy] = useState<"preview" | "activity" | null>(null);
+  // An edit makes the last preview stale.
+  const [previewOf, setPreviewOf] = useState<FlowDraft | null>(null);
+  if (preview && previewOf !== draft) {
+    setPreview(null);
+    setPreviewOf(null);
+  }
+
+  const runPreview = async () => {
+    setBusy("preview");
+    const r = await previewFlow(draft);
+    setBusy(null);
+    if (!r.ok) return void toast.error(r.message);
+    setPreview(r.preview);
+    setPreviewOf(draft);
+  };
+  const loadActivity = async () => {
+    if (!draft.id) return;
+    setBusy("activity");
+    setActivity(await flowActivity(draft.id));
+    setBusy(null);
+  };
+
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold">Try it</h3>
+          <p className="text-xs text-muted-foreground">See who it would reach with today&apos;s data. Nothing is sent.</p>
+        </div>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={runPreview} disabled={busy !== null}>
+            {busy === "preview" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScanSearch className="h-3.5 w-3.5" />} Preview
+          </Button>
+          {draft.id && (
+            <Button type="button" size="sm" variant="ghost" onClick={loadActivity} disabled={busy !== null}>
+              {busy === "activity" && <Loader2 className="h-3.5 w-3.5 animate-spin" />} What it sent
+            </Button>
+          )}
+        </div>
+      </div>
+      {preview && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            {preview.scope}: <span className="font-medium text-foreground">{preview.total === 0 ? "it wouldn't run" : `it would run ${preview.total} ${preview.total === 1 ? "time" : "times"}`}</span>
+            {preview.total > preview.items.length ? ` (first ${preview.items.length} shown)` : ""}.
+          </p>
+          {preview.items.length > 0 && (
+            <ul className="divide-y rounded-lg border text-sm">
+              {preview.items.map((it, k) => (
+                <li key={k} className="flex items-baseline gap-3 px-3 py-1.5">
+                  <span className="w-16 shrink-0 text-xs text-muted-foreground tabular-nums">{it.when}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium">{it.who}</span>
+                    {it.detail && <span className="text-muted-foreground"> · {it.detail}</span>}
+                  </span>
+                  {it.note && <span className="shrink-0 text-xs text-amber-700 dark:text-amber-400">{it.note}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {activity && (
+        <div className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            Its latest messages{lastFiredAt ? ` · last ran ${lastFiredAt.toLocaleString()}` : ""}.
+          </p>
+          {activity.length === 0 ? (
+            <p className="text-sm text-muted-foreground">It hasn&apos;t run yet.</p>
+          ) : (
+            <ul className="divide-y rounded-lg border text-sm">
+              {activity.map((m) => (
+                <li key={m.id} className="flex items-baseline gap-3 px-3 py-1.5">
+                  <span className="w-28 shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {m.createdAt.toLocaleString([], { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium">{m.channel === "chat" ? "Team chat" : m.channel === "note" ? `Note · ${m.driverName ?? ""}` : (m.driverName ?? m.phone)}</span>
+                    <span className="text-muted-foreground"> · {m.body}</span>
+                  </span>
+                  <MessageStatus status={m.status} error={m.error} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

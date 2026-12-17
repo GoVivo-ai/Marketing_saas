@@ -33,6 +33,7 @@ import { saveMessagingSetup, setAutomationMode } from "@/lib/actions/dispatch-me
 import { deleteFlow, saveFlow, setFlowMode } from "@/lib/actions/dispatch-flows";
 import { ModeSwitch, WEEKDAYS_LONG } from "./controls";
 import { BuiltInEditor, type BuiltInDraft } from "./builtin-editor";
+import { FlowCanvas } from "./flow-canvas";
 import { FLOW_TEMPLATES, FlowEditor, TRIGGER_ICON, blankFlow, flowSentence, toFlowDraft, type FlowDraft } from "./flow-editor";
 import { SettingsEditor, type LineOption } from "./settings-editor";
 
@@ -161,6 +162,8 @@ export function AutomationsHome({
   const [features, setFeatures] = useState(initialFeatures);
   const [flowModes, setFlowModes] = useState<Record<string, FeatureMode>>({});
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  // Custom flows open on the canvas; the form stays one click away.
+  const [flowView, setFlowView] = useState<"canvas" | "form">("canvas");
   const hasTeamChat = Boolean(settings.dispatchChatId);
   const inboxOn = features.inbox !== "off";
 
@@ -339,6 +342,7 @@ export function AutomationsHome({
     },
   ];
 
+  const canvasOpen = panel?.type === "flow" && flowView === "canvas";
   const panelTitle =
     panel?.type === "builtin"
       ? BUILT_INS.find((b) => b.feature === panel.feature)!.name
@@ -440,12 +444,40 @@ export function AutomationsHome({
       ))}
 
       <Sheet open={panel !== null} onOpenChange={(o) => !o && setPanel(null)}>
-        <SheetContent className="w-full gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl">
+        <SheetContent
+          className={cn(
+            "w-full gap-0 data-[side=right]:w-full",
+            canvasOpen ? "data-[side=right]:sm:max-w-[min(1280px,96vw)]" : "data-[side=right]:sm:max-w-2xl",
+          )}
+        >
           <SheetHeader className="border-b">
-            <SheetTitle className="text-lg">{panelTitle}</SheetTitle>
-            <SheetDescription>{panelHint}</SheetDescription>
+            <div className="flex flex-wrap items-start justify-between gap-3 pr-10">
+              <div className="min-w-0">
+                <SheetTitle className="text-lg">{panelTitle}</SheetTitle>
+                <SheetDescription>{panelHint}</SheetDescription>
+              </div>
+              {panel?.type === "flow" && (
+                <div role="tablist" aria-label="View" className="inline-flex shrink-0 rounded-lg border p-0.5 text-xs font-medium">
+                  {(["canvas", "form"] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      role="tab"
+                      aria-selected={flowView === v}
+                      onClick={() => setFlowView(v)}
+                      className={cn(
+                        "rounded-md px-3 py-1 transition-colors",
+                        flowView === v ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {v === "canvas" ? "Canvas" : "Form"}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </SheetHeader>
-          <div className="flex-1 overflow-y-auto px-4 py-5">
+          <div className={cn("flex-1", canvasOpen ? "min-h-0 overflow-hidden" : "overflow-y-auto px-4 py-5")}>
             {panel?.type === "builtin" && (
               <BuiltInEditor
                 feature={panel.feature}
@@ -458,7 +490,19 @@ export function AutomationsHome({
                 inboxOn={inboxOn}
               />
             )}
-            {panel?.type === "flow" && (
+            {panel?.type === "flow" && canvasOpen && (
+              <FlowCanvas
+                key={panel.draft.id ?? "new"}
+                draft={panel.draft}
+                onChange={(draft) => setPanel({ type: "flow", draft })}
+                canManage={canManage}
+                areas={areas}
+                inboxOn={inboxOn}
+                hasTeamChat={hasTeamChat}
+                lastFiredAt={flows.find((f) => f.id === panel.draft.id)?.lastFiredAt ?? null}
+              />
+            )}
+            {panel?.type === "flow" && !canvasOpen && (
               <FlowEditor
                 draft={panel.draft}
                 onChange={(draft) => setPanel({ type: "flow", draft })}

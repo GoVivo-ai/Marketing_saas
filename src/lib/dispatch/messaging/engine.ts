@@ -72,7 +72,7 @@ interface Ctx {
 
 const bump = (ctx: Ctx, k: string, n = 1) => (ctx.summary[k] = (ctx.summary[k] ?? 0) + n);
 const lang = (d: DriverLite | null | undefined): Lang =>
-  d?.language === "es" ? "es" : d?.language === "en" ? "en" : null;
+  d?.language === "es" || d?.language === "en" || d?.language === "pt" ? d.language : null;
 const digits = (p: string | null | undefined) => (p ?? "").replace(/\D/g, "").slice(-10);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -308,7 +308,8 @@ async function readInbox(ctx: Ctx) {
       };
       const parts = driver
         ? bilingualParts(ctx.templates.replies[intent as ReplyIntent] ?? ctx.templates.replies.unknown, lang(driver) ?? detected, vars)
-        : bilingualParts(ctx.templates.unregistered, null, vars);
+        : // Unknown number: English + Spanish, or Portuguese when that's what they wrote in.
+          bilingualParts(ctx.templates.unregistered, detected === "pt" ? "pt" : null, vars);
       await plan(
         ctx,
         parts.map((body, i) => ({
@@ -318,7 +319,7 @@ async function readInbox(ctx: Ctx) {
           driverId: driver?.id ?? null,
           phone: t.phone,
           body,
-          language: driver ? (lang(driver) ?? detected) : null,
+          language: driver ? (lang(driver) ?? detected) : detected === "pt" ? "pt" : null,
           dedupKey: `ar:${t.id}:${i}`,
           sendAfter: new Date(t.at.getTime() + ctx.settings.autoReplyDelaySeconds * 1000),
           expiresAt: new Date(t.at.getTime() + 20 * MIN),
@@ -637,7 +638,7 @@ async function startBroadcasts(ctx: Ctx) {
     }
     const rows: Planned[] = [];
     for (const d of targets) {
-      bilingualParts({ en: b.bodyEn ?? "", es: b.bodyEs ?? "" }, lang(d), {
+      bilingualParts({ en: b.bodyEn ?? "", es: b.bodyEs ?? "", pt: b.bodyPt ?? "" }, lang(d), {
         first_name: firstName(d.name),
         company: ctx.company,
       }).forEach((body, i) =>

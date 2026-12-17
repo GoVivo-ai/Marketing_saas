@@ -943,7 +943,7 @@ export const drivers = pgTable(
     status: text("status").notNull().default("active"),
     /** False for "Active — no routes": eligible but nothing assigned. */
     hasRoutes: boolean("has_routes").notNull().default(true),
-    /** es | en — the language every message to them goes out in. */
+    /** es | en | pt — the language every message to them goes out in. */
     language: text("language"),
     /** EverDriven/Contractor Compliance: eligible | not_eligible | not_on_portal (MDD not on the provider's list) | unknown */
     eligibility: text("eligibility").notNull().default("unknown"),
@@ -1320,6 +1320,8 @@ export const dispatchBroadcasts = pgTable(
     name: text("name").notNull(),
     bodyEn: text("body_en"),
     bodyEs: text("body_es"),
+    /** Optional; Portuguese speakers get English + Spanish when it's empty. */
+    bodyPt: text("body_pt"),
     audience: jsonb("audience").$type<BroadcastAudience>().notNull(),
     /** One image or PDF sent as MMS with each text (base64, ≤ 1 MB). */
     attachmentName: text("attachment_name"),
@@ -1342,7 +1344,7 @@ export const dispatchBroadcasts = pgTable(
 export type BroadcastAudience = {
   /** all | language | areas | drivers */
   type: "all" | "language" | "areas" | "drivers";
-  language?: "en" | "es";
+  language?: "en" | "es" | "pt";
   areas?: string[];
   driverIds?: string[];
 };

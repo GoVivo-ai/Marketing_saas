@@ -193,7 +193,7 @@ export default async function DriverProfilePage({ params }: { params: Promise<{ 
                 {driver.state ? `, ${driver.state}` : ""}
               </span>
             )}
-            {driver.language && <span>{driver.language === "es" ? "Spanish" : "English"}</span>}
+            {driver.language && <span>{driver.language === "es" ? "Spanish" : driver.language === "pt" ? "Portuguese" : "English"}</span>}
             <EligibilityBadge value={driver.eligibility} />
           </div>
           </div>

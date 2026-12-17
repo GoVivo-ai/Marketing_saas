@@ -1,4 +1,4 @@
-import { and, eq, isNotNull } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import {
   fetchDriverApplications,
@@ -17,10 +17,12 @@ import { looksLikeSpam } from "@/lib/spam";
  * also "website", but those leads come out of the team's ad-comment work, and
  * the two have to stay apart to tell what we produced from what arrived alone.
  *
- * Their portal owns the applicant record; we own the sales pipeline. So this
- * writes on first sight and afterwards refreshes only the facts they are
- * authoritative about — contact details and their hiring stage — and never
- * touches the stage, score or notes our team has put on the lead.
+ * Their portal owns the hiring process; we own the sales pipeline and the
+ * contact record. So this writes everything on first sight and afterwards
+ * refreshes only the facts they are authoritative about — hiring stage,
+ * interview, paperwork. Name, email, phone and any field the team added or
+ * corrected on the lead stay as the team left them (a blank contact field is
+ * still filled in), and so do the stage, score and notes.
  */
 
 export interface AlexYahSyncStats {
@@ -87,6 +89,18 @@ function documentSummary(a: AlexYahApplication) {
     documents_received: received,
     documents_overdue: overdue,
     documents: Object.fromEntries(a.documents.map((d) => [d.key, d.state])),
+  };
+}
+
+/** The form-data keys the portal stays authoritative about after import. */
+function portalFacts(a: AlexYahApplication) {
+  return {
+    source: "alexyah_portal",
+    portal_stage: a.stage,
+    portal_status: a.status,
+    applied_at: a.appliedAt,
+    interview_at: a.interviewAt,
+    ...documentSummary(a),
   };
 }
 
@@ -167,26 +181,19 @@ export async function syncAlexYahApplications(
     });
 
     if (known) {
-      // Their portal owns the applicant; our team owns the pipeline. Refresh
-      // only what they are the source of truth for.
+      // Agents correct names and phones and add fields by hand (LeadInfoEditor).
+      // Fill contact details only where blank, and merge the portal's own keys
+      // into form_data instead of replacing it, so those edits survive. Done in
+      // SQL so an edit saved while this loop runs isn't lost either.
       await db()
         .update(schema.leads)
         .set({
-          name: fullName(a),
-          email,
-          phone,
+          name: sql`coalesce(${schema.leads.name}, ${fullName(a)})`,
+          email: sql`coalesce(${schema.leads.email}, ${email})`,
+          phone: sql`coalesce(${schema.leads.phone}, ${phone})`,
           geoCity: city,
           geoRegion,
-          formData: {
-            first_name: clean(a.firstName),
-            last_name: clean(a.lastName),
-            source: "alexyah_portal",
-            portal_stage: a.stage,
-            portal_status: a.status,
-            applied_at: a.appliedAt,
-            interview_at: a.interviewAt,
-            ...documentSummary(a),
-          },
+          formData: sql`coalesce(${schema.leads.formData}, '{}'::jsonb) || ${JSON.stringify(portalFacts(a))}::jsonb`,
           updatedAt: new Date(),
         })
         .where(eq(schema.leads.id, known));
@@ -208,12 +215,7 @@ export async function syncAlexYahApplications(
       formData: {
         first_name: clean(a.firstName),
         last_name: clean(a.lastName),
-        source: "alexyah_portal",
-        portal_stage: a.stage,
-        portal_status: a.status,
-        applied_at: a.appliedAt,
-        interview_at: a.interviewAt,
-        ...documentSummary(a),
+        ...portalFacts(a),
       },
       stageId: stageByName.get(STAGE_MAP[a.stage] ?? "") ?? firstStage?.id ?? null,
       createdAt: a.appliedAt ? new Date(a.appliedAt) : new Date(),

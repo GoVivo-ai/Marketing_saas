@@ -92,9 +92,10 @@ export function canUseDispatchRole(role: Role | string | undefined, wsRole: Work
 
 /**
  * Modules still being built ship to production behind this gate: only
- * developer accounts on the preview list see them (DEV_PREVIEW_EMAILS,
- * comma-separated). The sidebar marks them "dev". Releasing a module is
- * removing it from DEV_MODULES.
+ * accounts on the preview list see them (DEV_PREVIEW_EMAILS, comma-separated),
+ * and only if their role could use the module anyway — the list opens the
+ * gate, it never grants a role. The sidebar marks them "dev". Releasing a
+ * module is removing it from DEV_MODULES.
  */
 export const DEV_MODULES = new Set(["/dispatch"]);
 
@@ -104,18 +105,18 @@ const devPreviewEmails = () =>
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
 
-export async function canSeeDevModules(): Promise<boolean> {
+/** True when the signed-in account is on the preview list (DEV_PREVIEW_EMAILS). */
+export async function onDevPreviewList(): Promise<boolean> {
   const session = await auth();
-  const user = session?.user as { role?: string; email?: string | null } | undefined;
-  if (user?.role !== "developer") return false;
-  const email = (user.email ?? "").toLowerCase().trim();
+  const user = session?.user as { email?: string | null } | undefined;
+  const email = (user?.email ?? "").toLowerCase().trim();
   return !!email && devPreviewEmails().includes(email);
 }
 
 export async function canUseDispatch(workspaceId: string): Promise<boolean> {
   const u = await currentUser();
   if (!u) return false;
-  if (DEV_MODULES.has("/dispatch")) return canSeeDevModules();
+  if (DEV_MODULES.has("/dispatch") && !(await onDevPreviewList())) return false;
   if (canUseDispatchRole(u.role, null)) return true;
   return canUseDispatchRole(u.role, await getWorkspaceRole(u.id, workspaceId));
 }

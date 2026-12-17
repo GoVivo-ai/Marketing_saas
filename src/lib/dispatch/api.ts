@@ -70,9 +70,10 @@ export async function apiContext(req: Request): Promise<ApiContext | NextRespons
   const denied = () => failed(403, `This key can't read workspace "${slug}".`);
   if (!ws) return denied();
 
-  const dispatch = DEV_MODULES.has("/dispatch")
-    ? principal.role === "developer" && devPreview().includes(principal.email.toLowerCase())
-    : canUseDispatchRole(principal.role, await getWorkspaceRole(principal.userId, ws.id));
+  // While Dispatch is a dev module, the preview list opens the gate; the role still decides.
+  const dispatch =
+    (!DEV_MODULES.has("/dispatch") || devPreview().includes(principal.email.toLowerCase())) &&
+    canUseDispatchRole(principal.role, await getWorkspaceRole(principal.userId, ws.id));
   if (!dispatch || !(await hasFullAccess(principal, ws.id))) return denied();
   return { principal, workspace: ws, url };
 }

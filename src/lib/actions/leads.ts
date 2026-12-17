@@ -45,6 +45,7 @@ import {
   type OutreachOutcome,
   type LeadActivityItem,
 } from "@/lib/outreach";
+import { countUnansweredCalls, isUnanswered } from "@/lib/no-answer";
 
 export type LeadContactResult =
   | { ok: true; eventId?: string }
@@ -130,11 +131,15 @@ const RUNG_INTERESTED = 4;
  * follow-up call and hide the activation from the pipeline. They leave that
  * stage only by an explicit action — a manual move, a disqualification, or
  * being hired.
+ *
+ * A workspace can also have a no-answer stage (`noAnswerAfter`): the Nth
+ * unanswered call in a row sends the lead there instead of "attempted".
  */
 async function maybeAutoAdvance(
   lead: { id: string; workspaceId: string; stageId: string | null },
   userId: string,
   outcome?: OutreachOutcome | "interested",
+  channel?: OutreachChannel,
 ) {
   const stages = await db()
     .select({
@@ -143,6 +148,8 @@ async function maybeAutoAdvance(
       kind: schema.stages.kind,
       workable: schema.stages.workable,
       parked: schema.stages.parked,
+      noAnswerAfter: schema.stages.noAnswerAfter,
+      noAnswerWindowHours: schema.stages.noAnswerWindowHours,
     })
     .from(schema.stages)
     .where(eq(schema.stages.workspaceId, lead.workspaceId))
@@ -152,9 +159,14 @@ async function maybeAutoAdvance(
   // Out of the queue (Contractor Compliance) or on hold (Future Follow-Up)
   // → out of the ladder's reach; the agent decides where it goes next.
   if (!current.workable || current.parked) return;
-  const ladder = stages.filter((s) => s.kind === "open" && s.workable && !s.parked);
+  const ladder = stages.filter(
+    (s) => s.kind === "open" && s.workable && !s.parked && s.noAnswerAfter == null,
+  );
   const currentRung = ladder.findIndex((s) => s.id === current.id) + 1;
-  if (currentRung === 0) return;
+  if (current.noAnswerAfter != null) {
+    // Given up on: only a sign of life brings the lead back to the ladder.
+    if (outcome !== "answered" && outcome !== "replied" && outcome !== "interested") return;
+  } else if (currentRung === 0) return;
 
   let rung = RUNG_ATTEMPTED;
   if (outcome === "answered" || outcome === "replied") rung = RUNG_CONTACTED;
@@ -165,7 +177,37 @@ async function maybeAutoAdvance(
     rung = currentRung >= RUNG_CONTACTED ? RUNG_INTERESTED : RUNG_ATTEMPTED;
 
   if (outcome === undefined && currentRung >= rung) return;
-  const next = ladder[rung - 1];
+  let next: (typeof stages)[number] | undefined = ladder[rung - 1];
+  let reason = "auto_contacted";
+
+  // One unanswered call too many: the lead leaves the queue for good (until
+  // it answers or someone moves it back).
+  const noAnswerStage = stages.find((s) => s.kind === "open" && s.noAnswerAfter != null);
+  if (noAnswerStage && channel === "call" && isUnanswered(outcome)) {
+    const events = await db()
+      .select({
+        type: schema.leadEvents.type,
+        payload: schema.leadEvents.payload,
+        createdAt: schema.leadEvents.createdAt,
+      })
+      .from(schema.leadEvents)
+      .where(
+        and(
+          eq(schema.leadEvents.leadId, lead.id),
+          inArray(schema.leadEvents.type, [...OUTREACH_CHANNELS, "status_change"]),
+        ),
+      )
+      .orderBy(desc(schema.leadEvents.createdAt))
+      .limit(200);
+    const missed = countUnansweredCalls(events, {
+      noAnswerStageId: noAnswerStage.id,
+      windowHours: noAnswerStage.noAnswerWindowHours,
+    });
+    if (missed >= noAnswerStage.noAnswerAfter!) {
+      next = noAnswerStage;
+      reason = "no_answer_limit";
+    }
+  }
   if (!next || next.id === current.id) return;
   await db()
     .update(schema.leads)
@@ -183,7 +225,7 @@ async function maybeAutoAdvance(
     payload: {
       fromStageId: current.id,
       toStageId: next.id,
-      reason: "auto_contacted",
+      reason,
     },
   });
 }
@@ -816,7 +858,7 @@ export async function logLeadOutreach(
     // Terminal outcomes go through the disqualification flow instead; every
     // other outcome proves at least an attempt and climbs the funnel.
     if (input.outcome !== "not_interested" && input.outcome !== "wrong_number")
-      await maybeAutoAdvance(lead, userId, input.outcome);
+      await maybeAutoAdvance(lead, userId, input.outcome, input.channel);
     revalidatePath("/leads");
     revalidatePath("/leads/pipeline");
     return { ok: true, eventId: event.id };
@@ -972,7 +1014,7 @@ export async function undoLeadOutreach(
     const advPayload = (advance?.payload ?? {}) as Record<string, unknown>;
     if (
       advance &&
-      advPayload.reason === "auto_contacted" &&
+      (advPayload.reason === "auto_contacted" || advPayload.reason === "no_answer_limit") &&
       typeof advPayload.fromStageId === "string" &&
       lead.stageId === advPayload.toStageId
     ) {

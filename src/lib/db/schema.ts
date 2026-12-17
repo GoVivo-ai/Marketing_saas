@@ -452,6 +452,15 @@ export const stages = pgTable(
      * then return as a due follow-up. Never climbed by the auto-advance.
      */
     parked: boolean("parked").notNull().default(false),
+    /**
+     * Set on the stage that collects leads nobody can reach ("Never Answer"):
+     * after this many unanswered calls in a row a lead moves here by itself
+     * and leaves the contact queue. Null = not a no-answer stage. Keep such a
+     * stage `workable`: open + not workable means Contractor Compliance.
+     */
+    noAnswerAfter: integer("no_answer_after"),
+    /** Only count calls from the last N hours. Null = no time limit. */
+    noAnswerWindowHours: integer("no_answer_window_hours"),
     position: integer("position").notNull().default(0),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },

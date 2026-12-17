@@ -57,7 +57,11 @@ function eligibleWhere(workspaceId: string) {
     isNull(schema.leads.disqualL1),
     or(
       isNull(schema.leads.stageId),
-      and(eq(schema.stages.kind, "open"), eq(schema.stages.workable, true)),
+      and(
+        eq(schema.stages.kind, "open"),
+        eq(schema.stages.workable, true),
+        isNull(schema.stages.noAnswerAfter),
+      ),
     ),
   );
 }

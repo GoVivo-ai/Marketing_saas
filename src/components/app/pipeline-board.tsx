@@ -243,7 +243,8 @@ export function PipelineBoard({
   // Funnel conversion: a (non-lost) lead at stage N has reached every earlier
   // stage, so "reached" accumulates right-to-left and the rate between two
   // adjacent stages is reached(next) / reached(current). Lost columns sit
-  // outside the funnel math.
+  // outside the funnel math. The no-answer column is a side exit: its leads
+  // count for the stages before it, but nothing converts into or out of it.
   const nonLost = stages.filter((s) => s.kind !== "lost");
   const reached = new Map<string, number>();
   for (let i = nonLost.length - 1, sum = 0; i >= 0; i--) {
@@ -252,6 +253,7 @@ export function PipelineBoard({
   }
   const conversionFromPrev = (stage: Stage, prev?: Stage): number | null => {
     if (!prev || stage.kind === "lost" || prev.kind === "lost") return null;
+    if (stage.noAnswerAfter != null) return null;
     const from = reached.get(prev.id) ?? 0;
     if (from <= 0) return null;
     return (reached.get(stage.id) ?? 0) / from;
@@ -270,7 +272,7 @@ export function PipelineBoard({
     ];
     let prev: number | null = null;
     for (const s of stages) {
-      const lost = s.kind === "lost";
+      const lost = s.kind === "lost" || s.noAnswerAfter != null;
       const r = lost ? null : (reached.get(s.id) ?? 0);
       const conv =
         !lost && prev != null && prev > 0 && r != null ? fmtPct(r / prev) : "";
@@ -370,7 +372,10 @@ export function PipelineBoard({
 
         <div className="board-scroll flex min-h-0 min-w-0 flex-1 gap-4 overflow-x-auto pb-2">
           {stages.map((stage, i) => {
-            const conv = conversionFromPrev(stage, stages[i - 1]);
+            const conv = conversionFromPrev(
+              stage,
+              stages.slice(0, i).findLast((s) => s.noAnswerAfter == null),
+            );
             return (
               <StageColumn
                 key={stage.id}

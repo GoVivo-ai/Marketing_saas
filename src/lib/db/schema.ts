@@ -1248,6 +1248,36 @@ export const dispatchMessaging = pgTable("dispatch_messaging", {
 });
 
 /**
+ * A custom automation built in Dispatch → Automations → Custom flows: one
+ * trigger, conditions, actions (see lib/dispatch/messaging/flows.ts). Runs in
+ * the messaging engine next to the built-in automations, with its own
+ * off/shadow/live switch.
+ */
+export const dispatchFlows = pgTable(
+  "dispatch_flows",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** off | shadow | live */
+    mode: text("mode").notNull().default("off"),
+    trigger: jsonb("trigger").$type<Record<string, unknown>>().notNull(),
+    conditions: jsonb("conditions").$type<Record<string, unknown>>().notNull().default({}),
+    actions: jsonb("actions").$type<Record<string, unknown>[]>().notNull().default([]),
+    cooldownMinutes: integer("cooldown_minutes").notNull().default(60),
+    lastFiredAt: timestamp("last_fired_at"),
+    fireCount: integer("fire_count").notNull().default(0),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    updatedById: text("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("dispatch_flow_ws_idx").on(t.workspaceId, t.mode)],
+);
+
+/**
  * Every message on the dispatch line, both ways, and every post to the team
  * chat: the log, and the outbox (rows wait as "scheduled" until a tick sends
  * them). `dedup_key` makes each automation fire once — a reminder per driver
@@ -1262,13 +1292,13 @@ export const dispatchMessages = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     /** out | in */
     direction: text("direction").notNull(),
-    /** sms | mms | chat | call */
+    /** sms | mms | chat | call | note (a custom flow's note on the driver) */
     channel: text("channel").notNull().default("sms"),
     /**
      * reminder | close_nudge | tip | broadcast | auto_reply | missed_call_text |
      * escalation | manual | human (sent by a person from the line, outside
      * Martech) | alert | relay (inbound copied to the team chat) | inbound |
-     * missed_call | test
+     * missed_call | test | flow, flow_alert, flow_note (custom flows; meta.flowId)
      */
     kind: text("kind").notNull(),
     /** scheduled | sending | sent | failed | skipped | shadow | received */

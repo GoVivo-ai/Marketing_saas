@@ -20,6 +20,11 @@ which client this connector feeds):
                                             portal's own GraphQL API with the
                                             page's session — read-only, no rider
                                             names or contacts are requested
+    POST /api/connectors/everdriven/lookup  ONE run a person opened in Martech and
+                                            asked to see in full (riders' names,
+                                            home addresses), the same query the
+                                            portal's run page makes. Martech shows
+                                            it and doesn't keep it.
 
 Session: a PERSISTENT browser profile. A person signs in once through a
 remote view of the browser (`login` mode); downloads reuse that session. The
@@ -33,6 +38,7 @@ Modes:
     python sync.py once    # one download + upload right now, then exit (testing)
     python sync.py fetch   # internal: download only (used by agent/once in a subprocess)
     python sync.py data drivers,runs   # internal: read datasets into last_data.json
+    python sync.py lookup 33021662     # internal: read runs in full into last_lookup.json
 
 Config (environment):
     MARTECH_URL          e.g. https://platform.govivo.ai
@@ -61,9 +67,12 @@ PROFILE_DIR = DATA_DIR / "profile"
 STATUS_FILE = DATA_DIR / "status.json"
 
 EXIT_OK, EXIT_CONFIG, EXIT_NEEDS_LOGIN, EXIT_EMPTY, EXIT_UPLOAD, EXIT_NO_RUNS, EXIT_NOT_LOADED = 0, 2, 3, 4, 5, 6, 7
-VERSION = "2.2.3"
+VERSION = "2.3.0"
 LAST_CSV = DATA_DIR / "last_runs.csv"
 LAST_DATA = DATA_DIR / "last_data.json"
+# A run looked up on demand. Holds riders' names and home addresses for a few
+# seconds: deleted as soon as it is handed over (or fails).
+LAST_LOOKUP = DATA_DIR / "last_lookup.json"
 DRIVERS_URL = "https://sp.everdriven.com/drivers"
 GRAPHQL_URL = "https://sp-api.everdriven.com/api/Graphql"
 
@@ -349,8 +358,23 @@ def fetch_csv() -> tuple[int, bytes]:
 # The portal's pages read everything from one GraphQL endpoint with the
 # signed-in session's bearer token. We open the drivers page once to get that
 # token (and the provider id) and run a few read-only queries. Rider names,
-# parents' contacts and home addresses are deliberately NOT requested.
-_LOC = "name city state"
+# parents' contacts and home addresses are deliberately NOT requested: a
+# stop's street address is asked for so schools can show theirs, and is
+# dropped here, before it leaves the worker, for every stop that is a home.
+_LOC = "name address1 city state zip"
+_HOME_RE = re.compile(r"\bhome\b|sibling|grandma|grandpa|residence", re.I)
+
+
+def _public_stops(items: list) -> list:
+    """Keeps a stop's street address only when it is a named facility (a school)."""
+    for it in items:
+        for stop in ((it.get("payload") or {}).get("stops") or []):
+            loc = stop.get("location") or {}
+            name = (loc.get("name") or "").strip()
+            if not name or _HOME_RE.search(name):
+                loc.pop("address1", None)
+                loc.pop("name", None)
+    return items
 QUERIES: dict[str, str] = {
     "drivers": """query($p: ID!) { drivers(mrmProvider: $p, bypassPagination: true) { totalItemCount results {
         keyValue payload { driverCode mDDCode firstName lastName picURL eligibleFlag eligibleDistricts deleteFlag
@@ -365,7 +389,7 @@ QUERIES: dict[str, str] = {
           payload { vehicleRunID routeName runState miles dueDateTLT districts
             driverInfo { driverCode driverName vehicleLicense driverSubstituteFlag }
             stops { order dueTimeTLT pUTripGUIDs dOTripGUIDs location { %s } }
-            trips { tripNumber tripState serviceLevel requiresMonitor requirements equipment } } } } } }""" % _LOC,
+            trips { tripGUID tripNumber tripState serviceLevel requiresMonitor requirements equipment } } } } } }""" % _LOC,
 }
 ROUTE_FRAGMENT = """fragment Route on SubscriptionRun {
   keyValue requirements tripDays equipment { name count } offer { offerStatus offeredToProviderUTC }
@@ -425,7 +449,10 @@ def fetch_data(names: list[str]) -> int:
                     node = body["data"]
                     node = node["drivers"] if name == "drivers" else node["provider"][
                         {"routes": "acceptedOffers", "offers": "openOffers", "runs": "runsV2"}[name]]
-                    out[name] = {"items": node.get("results") or [], "total": node.get("totalItemCount")}
+                    items = node.get("results") or []
+                    if name == "runs":
+                        items = _public_stops(items)
+                    out[name] = {"items": items, "total": node.get("totalItemCount")}
                     log(f"Read {name}: {len(out[name]['items'])} of {node.get('totalItemCount')}.")
                 except Exception as exc:  # noqa: BLE001
                     out[name] = {"error": f"Couldn't read {name}: {exc}"[:400]}
@@ -433,6 +460,103 @@ def fetch_data(names: list[str]) -> int:
             ctx.close()
     LAST_DATA.write_text(json.dumps(out))
     return EXIT_OK
+
+
+# The portal's own run page query (getRunById), cut down to what the run view
+# shows. Only ever asked for one run a person opened, never in bulk.
+LOOKUP_QUERY = """query($p: ID!, $r: Int!) { provider(mrmProvider: $p, providerId: $p) { runV2(runId: $r) {
+  payload { trips { tripGUID memberPII { firstName lastName } }
+    stops { order pUTripGUIDs dOTripGUIDs location { address1 city state zip } } } } } }"""
+
+
+def _lookup_view(node: dict) -> dict:
+    """Stops in order with their address and who gets on/off; no ids are kept."""
+    payload = ((node or {}).get("payload")) or {}
+    names = {}
+    for t in payload.get("trips") or []:
+        pii = t.get("memberPII") or {}
+        names[t.get("tripGUID")] = " ".join(x for x in [(pii.get("firstName") or "").strip(), (pii.get("lastName") or "").strip()] if x) or "Rider"
+    stops = []
+    for s in sorted(payload.get("stops") or [], key=lambda x: x.get("order") or 0):
+        loc = s.get("location") or {}
+        line = ", ".join(x for x in [(loc.get("address1") or "").strip(), (loc.get("city") or "").strip()] if x)
+        tail = " ".join(x for x in [(loc.get("state") or "").strip(), (loc.get("zip") or "").strip()] if x)
+        stops.append({
+            "order": s.get("order") or 0,
+            "address": ", ".join(x for x in [line, tail] if x),
+            "pickUp": [names.get(g, "Rider") for g in s.get("pUTripGUIDs") or []],
+            "dropOff": [names.get(g, "Rider") for g in s.get("dOTripGUIDs") or []],
+        })
+    return {"stops": stops, "passengers": sorted(set(names.values()))}
+
+
+def fetch_lookups(run_ids: list[int]) -> int:
+    """Reads each run in full into last_lookup.json: {runId: view | {error}}."""
+    from playwright.sync_api import sync_playwright
+
+    cap: dict = {}
+    out: dict = {}
+    with sync_playwright() as p:
+        ctx = launch(p, headless=True)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+
+        def on_request(req):
+            if "sp-api.everdriven.com" in req.url and req.headers.get("authorization") and "auth" not in cap:
+                cap["auth"] = req.headers["authorization"]
+            if "sp-api.everdriven.com" in req.url and req.post_data and "provider" not in cap:
+                try:
+                    v = (json.loads(req.post_data) or {}).get("variables") or {}
+                    if v.get("mrmProvider"):
+                        cap["provider"] = v["mrmProvider"]
+                except Exception:
+                    pass
+
+        page.on("request", on_request)
+        try:
+            page.goto(DRIVERS_URL, wait_until="domcontentloaded", timeout=60000)
+            signed_in, needs_login = wait_signed_in(page, lambda _p: "auth" in cap and "provider" in cap)
+            if not signed_in:
+                return EXIT_NEEDS_LOGIN if needs_login else EXIT_NOT_LOADED
+            for run_id in run_ids:
+                try:
+                    resp = page.request.post(GRAPHQL_URL, timeout=60000,
+                                             data=json.dumps({"query": LOOKUP_QUERY, "variables": {"p": cap["provider"], "r": run_id}}),
+                                             headers={"authorization": cap["auth"], "content-type": "application/json"})
+                    body = resp.json()
+                    if resp.status != 200 or body.get("errors"):
+                        msg = "; ".join(e.get("message", "?") for e in body.get("errors") or []) or f"HTTP {resp.status}"
+                        out[str(run_id)] = {"error": f"The portal refused the lookup: {msg}"[:300]}
+                        continue
+                    node = ((body.get("data") or {}).get("provider") or {}).get("runV2")
+                    out[str(run_id)] = _lookup_view(node) if node else {"error": "The portal doesn't have this run."}
+                    log(f"Looked up run {run_id}.")  # never log what it holds
+                except Exception as exc:  # noqa: BLE001
+                    out[str(run_id)] = {"error": f"Couldn't look up the run: {exc}"[:300]}
+        finally:
+            ctx.close()
+    LAST_LOOKUP.write_text(json.dumps(out))
+    return EXIT_OK
+
+
+def run_lookups(lookups: list[dict]) -> None:
+    """Looks the runs up and hands each back to Martech; the file never outlives this call."""
+    ids = sorted({int(x["runId"]) for x in lookups if str(x.get("runId", "")).isdigit()})
+    try:
+        LAST_LOOKUP.unlink(missing_ok=True)
+        try:
+            code = subprocess.run([sys.executable, __file__, "lookup", ",".join(map(str, ids))], timeout=180, check=False).returncode
+        except subprocess.TimeoutExpired:
+            code = EXIT_NOT_LOADED
+        results = json.loads(LAST_LOOKUP.read_text()) if code == EXIT_OK and LAST_LOOKUP.exists() else {}
+        failed = None if code == EXIT_OK else FAILURES.get(code, ("error", f"Lookup failed (exit {code})."))[1]
+        for x in lookups:
+            view = results.get(str(x.get("runId"))) or {"error": failed or "Nothing was read."}
+            try:
+                api("lookup", timeout=30, json={"id": x.get("id"), **view})
+            except Exception as exc:
+                log(f"Couldn't deliver lookup {x.get('id')}: {exc}")
+    finally:
+        LAST_LOOKUP.unlink(missing_ok=True)
 
 
 def read_data(names: list[str]) -> int:
@@ -579,9 +703,14 @@ def run_agent() -> int:
             pause = int(body.get("pollSeconds") or 20)
             job = body.get("job")
             wanted = [d for d in (body.get("data") or []) if d in QUERIES]
+            lookups = [x for x in (body.get("lookups") or []) if isinstance(x, dict)]
         except Exception as exc:
             log(f"Can't reach Martech: {exc}")
             time.sleep(60)
+            continue
+        if lookups:  # a person is waiting on these: before anything else
+            log(f"Looking up {len(lookups)} run(s) someone opened.")
+            run_lookups(lookups)
             continue
         if job:
             log(f"Job {job.get('id')} ({job.get('trigger')}): downloading.")
@@ -605,6 +734,8 @@ def main() -> int:
         return run_fetch()
     if mode == "data":
         return fetch_data((sys.argv[2] if len(sys.argv) > 2 else "").split(","))
+    if mode == "lookup":
+        return fetch_lookups([int(x) for x in (sys.argv[2] if len(sys.argv) > 2 else "").split(",") if x.isdigit()])
     return run_agent()
 
 

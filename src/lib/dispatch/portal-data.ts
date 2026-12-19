@@ -66,6 +66,8 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : n
 const strs = (v: unknown) => (Array.isArray(v) ? v.map(str).filter((x): x is string => !!x) : []);
 const ymd = (v: unknown) => (str(v)?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null);
 /** "2026-12-11T12:43:24" or "15:00:00" → "12:43". */
+/** "94506-1234" → "94506". */
+const zip5 = (v: unknown) => str(v)?.match(/^\d{5}/)?.[0] ?? null;
 const hm = (v: unknown) => str(v)?.match(/(\d{2}:\d{2})(:\d{2})?$/)?.[1] ?? null;
 const titleCase = (s: string | null) =>
   s ? s.toLowerCase().replace(/(^|[\s'-])\p{L}/gu, (m) => m.toUpperCase()) : null;
@@ -501,19 +503,34 @@ async function ingestRuns(conn: PortalConnection, items: Obj[]) {
       if (!vehicleRunId || !runDate || !routeName) return null;
       const driver = obj(p.driverInfo);
       const driverCode = str(driver.driverCode);
+      // Trip ids → trip numbers, so a stop can say who gets on/off by trip.
+      const tripNo = new Map<string, number>();
+      for (const raw of Array.isArray(p.trips) ? p.trips : []) {
+        const t = obj(raw);
+        const g = str(t.tripGUID);
+        const n = num(t.tripNumber);
+        if (g && n != null) tripNo.set(g, n);
+      }
+      const numbers = (guids: string[]) => guids.map((g) => tripNo.get(g)).filter((n): n is number => n != null);
       const stops: PortalRunStop[] = (Array.isArray(p.stops) ? p.stops : [])
         .map((raw) => {
           const s = obj(raw);
           const loc = obj(s.location);
-          const pu = strs(s.pUTripGUIDs).length > 0;
-          const dropoff = strs(s.dOTripGUIDs).length > 0;
+          const pu = strs(s.pUTripGUIDs);
+          const dropoff = strs(s.dOTripGUIDs);
+          const name = loc.personalLocation === true || looksLikeHome(str(loc.name) ?? "") ? null : str(loc.name);
           return {
             order: num(s.order) ?? 0,
             time: hm(s.dueTimeTLT),
-            kind: pu && dropoff ? "both" : pu ? "pickup" : dropoff ? "dropoff" : "stop",
-            name: loc.personalLocation === true || looksLikeHome(str(loc.name) ?? "") ? null : str(loc.name),
+            kind: pu.length && dropoff.length ? "both" : pu.length ? "pickup" : dropoff.length ? "dropoff" : "stop",
+            name,
+            // A school's street address; a home's is never kept (the connector drops it too).
+            address: name ? str(loc.address1) : null,
             city: titleCase(str(loc.city)),
             state: str(loc.state),
+            zip: zip5(loc.zip),
+            pickups: numbers(pu),
+            dropoffs: numbers(dropoff),
           };
         })
         .sort((a, b) => a.order - b.order);

@@ -7,6 +7,7 @@ import { getDriverAreas } from "@/lib/dispatch/data";
 import type { BroadcastAudience } from "@/lib/db/schema";
 import { zonedParts } from "@/lib/dispatch/messaging/clock";
 import { getBroadcasts, getMessagingSetup, localInputValue, type BroadcastRow } from "@/lib/dispatch/messaging/data";
+import { SubTabs } from "@/components/app/dispatch/dispatch-tabs";
 import { BroadcastComposer, CancelBroadcastButton } from "@/components/app/dispatch/messaging/broadcast-composer";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +41,7 @@ function Progress({ b }: { b: BroadcastRow }) {
         {b.pending > 0 && <span>{b.pending} queued</span>}
         {b.failed > 0 && <span className="text-red-700 dark:text-red-400">{b.failed} failed</span>}
         {b.skipped > 0 && <span>{b.skipped} not sent</span>}
-        {b.shadow > 0 && <span>{b.shadow} in shadow</span>}
+        {b.shadow > 0 && <span>{b.shadow} test only</span>}
         {b.replies > 0 && <span className="text-foreground">{b.replies} replied</span>}
       </p>
     </div>
@@ -62,19 +63,27 @@ export default async function BroadcastsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Broadcasts</h2>
-          <p className="text-sm text-muted-foreground">
-            One-off messages to many drivers — a policy change, a school closure, a safety reminder.
-          </p>
-          {off && (
-            <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-              Broadcasts are {setup.features.broadcasts === "shadow" ? "in shadow mode: they're logged but not sent" : "off: scheduled ones wait until they're turned on"}.
-            </p>
-          )}
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SubTabs
+          items={[
+            { href: "/dispatch/messages", label: "Log" },
+            { href: "/dispatch/broadcasts", label: "Broadcasts" },
+          ]}
+        />
         <BroadcastComposer areas={areas} defaultStart={defaultStart} />
+      </div>
+      <div>
+        <p className="text-sm text-muted-foreground">
+          One-off messages to many drivers: a policy change, a school closure, a safety reminder.
+        </p>
+        {off && (
+          <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+            Sending broadcasts is {setup.features.broadcasts === "shadow" ? "in test mode: they're logged but not sent" : "turned off: scheduled ones wait until it's on"}.{" "}
+            <Link href="/dispatch/automations?open=broadcasts" className="font-medium underline underline-offset-2">
+              Change it
+            </Link>
+          </p>
+        )}
       </div>
 
       {list.length === 0 ? (

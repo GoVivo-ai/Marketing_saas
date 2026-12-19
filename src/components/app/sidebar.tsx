@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import {
   ChevronDown,
+  Menu,
   LayoutDashboard,
   Megaphone,
   Target,
@@ -121,6 +123,7 @@ export function AppSidebar({
   canDispatch?: boolean;
 }) {
   const pathname = usePathname();
+  const [mobileOpen, setMobileOpen] = useState(false);
   const active =
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0];
   const clientLogo = active?.logoUrl ?? null;
@@ -209,10 +212,8 @@ export function AppSidebar({
     </Link>
   );
 
-  return (
-    // The `dark` class scopes the navy brand look to the rail: the sidebar
-    // keeps the VIVO identity while the content canvas stays light gray.
-    <aside className="dark flex h-screen w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+  const body = (
+    <>
       <div className="px-5 py-5">
         <div className="flex items-center gap-3">
           <VivoLogo className="h-7 w-auto shrink-0" />
@@ -285,6 +286,41 @@ export function AppSidebar({
         {bottomNav.map((n) => item(n.href, n.label, n.icon, "match" in n ? n.match : undefined))}
         <LegalLinks className="px-3 pt-2" />
       </nav>
-    </aside>
+    </>
+  );
+
+  return (
+    <>
+      {/* The `dark` class scopes the navy brand look to the rail: the sidebar
+        keeps the VIVO identity while the content canvas stays light gray.
+        From lg up it's a fixed rail; below that it slides in from a menu button. */}
+      <aside className="dark hidden h-screen w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground lg:flex">{body}</aside>
+      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+        <button
+          type="button"
+          onClick={() => setMobileOpen(true)}
+          aria-label="Open menu"
+          className="fixed top-2.5 left-3 z-40 flex size-9 items-center justify-center rounded-lg text-foreground hover:bg-muted lg:hidden"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <SheetContent
+          side="left"
+          showCloseButton={false}
+          className="dark w-72 gap-0 border-r bg-sidebar p-0 text-sidebar-foreground data-[side=left]:w-72"
+        >
+          <SheetTitle className="sr-only">Menu</SheetTitle>
+          {/* Following a link closes the menu. */}
+          <div
+            className="flex h-full flex-col"
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest("a")) setMobileOpen(false);
+            }}
+          >
+            {body}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }

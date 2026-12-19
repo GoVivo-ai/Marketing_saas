@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, schema } from "@/lib/db";
 import type { BroadcastAudience } from "@/lib/db/schema";
 import { getWorkspaceContext } from "@/lib/data";
@@ -91,6 +91,31 @@ export async function saveMessagingSetup(input: {
       features,
       settings: settings as unknown as Record<string, unknown>,
       templates: templates as unknown as Record<string, unknown>,
+      updatedById: g.userId,
+      updatedAt: new Date(),
+    })
+    .where(eq(schema.dispatchMessaging.workspaceId, g.workspaceId));
+  revalidate();
+  return { ok: true };
+}
+
+/**
+ * Switch one built-in automation (or the inbox reader) without resending the
+ * whole setup, so a toggle on the list never overwrites someone else's edit.
+ */
+export async function setAutomationMode(feature: string, mode: string): Promise<MessagingResult> {
+  const g = await guard({ manage: true });
+  if (!g.ok) return g;
+  if (!FEATURES.includes(feature as (typeof FEATURES)[number])) return { ok: false, message: "Unknown automation." };
+  if (!FEATURE_MODES.includes(mode as FeatureMode)) return { ok: false, message: "Unknown mode." };
+  if (feature === "inbox" && mode === "shadow") return { ok: false, message: "Reading texts is either on or off." };
+  const row = await ensureRow(g.workspaceId);
+  if (mode === "live" && !row.senderUserId && feature !== "inbox")
+    return { ok: false, message: "Pick the sending line first (Settings)." };
+  await db()
+    .update(schema.dispatchMessaging)
+    .set({
+      features: sql`coalesce(${schema.dispatchMessaging.features}, '{}'::jsonb) || jsonb_build_object(${feature}::text, ${mode}::text)`,
       updatedById: g.userId,
       updatedAt: new Date(),
     })

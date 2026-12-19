@@ -305,6 +305,9 @@ export const KIND_LABEL: Record<string, string> = {
   alert: "Chat alert",
   relay: "Chat relay",
   inbound: "Incoming text",
+  flow: "Custom flow",
+  flow_alert: "Custom flow · chat",
+  flow_note: "Custom flow · note",
   missed_call: "Missed call",
   test: "Test",
 };

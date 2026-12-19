@@ -1248,6 +1248,36 @@ export const dispatchMessaging = pgTable("dispatch_messaging", {
 });
 
 /**
+ * A custom automation built in Dispatch → Automations → Custom flows: one
+ * trigger, conditions, actions (see lib/dispatch/messaging/flows.ts). Runs in
+ * the messaging engine next to the built-in automations, with its own
+ * off/shadow/live switch.
+ */
+export const dispatchFlows = pgTable(
+  "dispatch_flows",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** off | shadow | live */
+    mode: text("mode").notNull().default("off"),
+    trigger: jsonb("trigger").$type<Record<string, unknown>>().notNull(),
+    conditions: jsonb("conditions").$type<Record<string, unknown>>().notNull().default({}),
+    actions: jsonb("actions").$type<Record<string, unknown>[]>().notNull().default([]),
+    cooldownMinutes: integer("cooldown_minutes").notNull().default(60),
+    lastFiredAt: timestamp("last_fired_at"),
+    fireCount: integer("fire_count").notNull().default(0),
+    createdById: text("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    updatedById: text("updated_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("dispatch_flow_ws_idx").on(t.workspaceId, t.mode)],
+);
+
+/**
  * Every message on the dispatch line, both ways, and every post to the team
  * chat: the log, and the outbox (rows wait as "scheduled" until a tick sends
  * them). `dedup_key` makes each automation fire once — a reminder per driver
@@ -1262,13 +1292,13 @@ export const dispatchMessages = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     /** out | in */
     direction: text("direction").notNull(),
-    /** sms | mms | chat | call */
+    /** sms | mms | chat | call | note (a custom flow's note on the driver) */
     channel: text("channel").notNull().default("sms"),
     /**
      * reminder | close_nudge | tip | broadcast | auto_reply | missed_call_text |
      * escalation | manual | human (sent by a person from the line, outside
      * Martech) | alert | relay (inbound copied to the team chat) | inbound |
-     * missed_call | test
+     * missed_call | test | flow, flow_alert, flow_note (custom flows; meta.flowId)
      */
     kind: text("kind").notNull(),
     /** scheduled | sending | sent | failed | skipped | shadow | received */
@@ -1442,8 +1472,14 @@ export type PortalRunStop = {
   kind: string;
   /** Facility name (a school); empty for a home. */
   name: string | null;
+  /** Street address — a school's only; a home's is never stored. */
+  address?: string | null;
   city: string | null;
   state: string | null;
+  zip?: string | null;
+  /** Trip numbers picked up / dropped off here. */
+  pickups?: number[];
+  dropoffs?: number[];
 };
 export type PortalRunTrip = {
   number: number | null;
@@ -1486,6 +1522,37 @@ export const portalRuns = pgTable(
     index("portal_run_route_idx").on(t.workspaceId, t.runDate, t.routeName),
     index("portal_run_driver_idx").on(t.driverId, t.runDate),
   ],
+);
+
+/**
+ * A run a person asked to see in full (riders' names, home addresses). The
+ * connector reads that one run from the portal and drops the answer here; the
+ * page shows it once and the answer is wiped (result → null). The row stays
+ * as a record of who looked at which run, and when.
+ */
+export type PortalLookupView = {
+  stops: { order: number; address: string; pickUp: string[]; dropOff: string[] }[];
+  passengers: string[];
+};
+export const portalLookups = pgTable(
+  "portal_lookups",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    vehicleRunId: integer("vehicle_run_id").notNull(),
+    requestedBy: text("requested_by").references(() => users.id, { onDelete: "set null" }),
+    /** pending → working → done | error; expired when nobody read it in time. */
+    status: text("status").notNull().default("pending"),
+    result: jsonb("result").$type<PortalLookupView | null>(),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    pickedAt: timestamp("picked_at"),
+    doneAt: timestamp("done_at"),
+    readAt: timestamp("read_at"),
+  },
+  (t) => [index("portal_lookup_ws_idx").on(t.workspaceId, t.status, t.createdAt)],
 );
 
 export type PortalSyncResult = {

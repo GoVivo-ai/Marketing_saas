@@ -10,7 +10,7 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   failed: { label: "Failed", tone: "bg-red-100 text-red-900 dark:bg-red-500/15 dark:text-red-300" },
   skipped: { label: "Not sent", tone: "bg-muted text-muted-foreground" },
   shadow: {
-    label: "Shadow",
+    label: "Test only",
     tone: "bg-violet-100 text-violet-900 dark:bg-violet-500/15 dark:text-violet-300",
   },
 };
@@ -19,7 +19,7 @@ export function MessageStatus({ status, error }: { status: string; error?: strin
   const s = STATUS[status] ?? { label: status, tone: "bg-muted text-muted-foreground" };
   return (
     <span
-      title={error ?? (status === "shadow" ? "Would have been sent — the automation is in shadow mode." : undefined)}
+      title={error ?? (status === "shadow" ? "Not sent: the automation is in test mode, so it only logs what it would send." : undefined)}
       className={cn("inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap", s.tone)}
     >
       {s.label}

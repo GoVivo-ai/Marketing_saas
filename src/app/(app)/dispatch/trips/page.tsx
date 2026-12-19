@@ -1,9 +1,7 @@
 import Link from "next/link";
 import { format, formatDistanceToNowStrict } from "date-fns";
-import { AlertTriangle } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { cn } from "@/lib/utils";
 import { getWorkspaceContext } from "@/lib/data";
 import { getDispatchStats, getTripDays, getTripsForDay, todayPacific } from "@/lib/dispatch/data";
 import { type TripBucket } from "@/lib/dispatch/trips";
@@ -13,6 +11,7 @@ import { PortalRefresh } from "@/components/app/dispatch/portal-refresh";
 import { getConnectorState } from "@/lib/dispatch/connector-data";
 import { getPortalRun, getPortalRunsForDay, matchRun } from "@/lib/dispatch/portal-views";
 import { RunDetailSheet, type RunDetail } from "@/components/app/dispatch/portal/run-detail-sheet";
+import { FilterPills } from "@/components/app/dispatch/view-bits";
 
 export const dynamic = "force-dynamic";
 
@@ -118,7 +117,6 @@ export default async function TripsPage({
     sp.run && /^[0-9a-f-]{36}$/.test(sp.run) ? getPortalRun(active.id, sp.run) : Promise.resolve(null),
   ]);
   const dayList = [...new Set([...days, today])].sort();
-  const attention = all.filter((t) => t.bucket === "not_accepted" || t.bucket === "declined");
   const shown = filter.buckets ? all.filter((t) => filter.buckets!.includes(t.bucket)) : all;
   const counts = Object.fromEntries(
     FILTERS.map((f) => [f.key, f.buckets ? all.filter((t) => f.buckets!.includes(t.bucket)).length : all.length]),
@@ -153,20 +151,15 @@ export default async function TripsPage({
     <div className="space-y-5">
       <RunDetailSheet run={runDetail} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-1">
-          {dayList.map((d) => (
-            <Link
-              key={d}
-              href={href({ day: d === today ? "" : d })}
-              className={cn(
-                "rounded-md border px-2.5 py-1 text-sm",
-                d === day ? "border-primary bg-primary text-primary-foreground" : "hover:bg-accent",
-              )}
-            >
-              {d === today ? "Today" : format(new Date(`${d}T12:00:00Z`), "EEE MMM d")}
-            </Link>
-          ))}
-        </div>
+        <FilterPills
+          label="Day"
+          active={day}
+          pills={dayList.map((d) => ({
+            key: d,
+            label: d === today ? "Today" : format(new Date(`${d}T12:00:00Z`), "EEE MMM d"),
+            href: href({ day: d === today ? "" : d }),
+          }))}
+        />
         <PortalRefresh
           state={{
             configured: !!connector,
@@ -179,23 +172,6 @@ export default async function TripsPage({
         />
       </div>
 
-      {day === today && attention.length > 0 && filter.key === "all" && (
-        <Card className="border-amber-300 dark:border-amber-500/40">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Needs attention · {attention.length}
-            </CardTitle>
-            <CardDescription>
-              Runs not accepted yet, or declined. Call the drivers who haven&apos;t answered the reminder.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <TripsTable trips={attention} showSince detail={detail} />
-          </CardContent>
-        </Card>
-      )}
-
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -206,20 +182,17 @@ export default async function TripsPage({
                 {unmatched ? ` · ${unmatched} with a driver not on the roster` : ""}
               </CardDescription>
             </div>
-            <div className="flex flex-wrap gap-1">
-              {FILTERS.map((f) => (
-                <Link
-                  key={f.key}
-                  href={href({ show: f.key === "all" ? "" : f.key })}
-                  className={cn(
-                    "rounded-full border px-2.5 py-0.5 text-xs",
-                    f.key === filter.key ? "border-foreground bg-foreground text-background" : "text-muted-foreground hover:bg-accent",
-                  )}
-                >
-                  {f.label} <span className="tabular-nums">{counts[f.key]}</span>
-                </Link>
-              ))}
-            </div>
+            <FilterPills
+              label="Status"
+              active={filter.key}
+              pills={FILTERS.map((f) => ({
+                key: f.key,
+                label: f.label,
+                count: counts[f.key],
+                warn: f.key === "attention",
+                href: href({ show: f.key === "all" ? "" : f.key }),
+              }))}
+            />
           </div>
         </CardHeader>
         <CardContent>

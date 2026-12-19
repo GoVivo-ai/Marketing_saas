@@ -59,7 +59,7 @@ export default async function SourcesPage({ searchParams }: { searchParams: Prom
               {r.sources.map((s) => (
                 <TableRow key={s.source} className={s.source === "unlinked" ? "text-muted-foreground" : undefined}>
                   <TableCell>
-                    <Link href={`/dispatch?source=${s.source}`} className="font-medium hover:text-primary hover:underline">
+                    <Link href={`/dispatch/drivers?source=${s.source}`} className="font-medium hover:text-primary hover:underline">
                       {s.label}
                     </Link>
                   </TableCell>
@@ -134,13 +134,13 @@ export default async function SourcesPage({ searchParams }: { searchParams: Prom
                 {r.campaigns.map((c) => (
                   <TableRow key={c.campaignId}>
                     <TableCell className="max-w-md truncate">
-                      <Link href={`/dispatch?campaign=${c.campaignId}`} className="font-medium hover:text-primary hover:underline">
+                      <Link href={`/dispatch/drivers?campaign=${c.campaignId}`} className="font-medium hover:text-primary hover:underline">
                         {c.name}
                       </Link>
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       {c.active ? (
-                        <Link href={`/dispatch?campaign=${c.campaignId}&status=active`} className="hover:text-primary hover:underline">
+                        <Link href={`/dispatch/drivers?campaign=${c.campaignId}&status=active`} className="hover:text-primary hover:underline">
                           {c.active}
                         </Link>
                       ) : (
@@ -148,7 +148,7 @@ export default async function SourcesPage({ searchParams }: { searchParams: Prom
                       )}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
-                      <Link href={`/dispatch?campaign=${c.campaignId}`} className="hover:text-primary hover:underline">
+                      <Link href={`/dispatch/drivers?campaign=${c.campaignId}`} className="hover:text-primary hover:underline">
                         {c.total}
                       </Link>
                     </TableCell>

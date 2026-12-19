@@ -15,7 +15,18 @@ import {
 } from "./config";
 import { formatClock, hhmm, isoWeek, parseClock, zonedInstant, zonedParts } from "./clock";
 import { LineError, fetchLineTexts, fetchMissedCalls, openLine, postToChat, sendMms, sendSms, type Line } from "./line";
-import { bilingualParts, detectLanguage, firstName, parseIntent, type Lang } from "./text";
+import { bilingualParts, detectLanguage, fill, firstName, parseIntent, type Lang } from "./text";
+import {
+  DAILY_TEXTS_PER_DRIVER,
+  firesForEvent,
+  firesForSchedule,
+  firesForTrips,
+  readDefinition,
+  type Flow,
+  type FlowEnv,
+  type FlowFire,
+} from "./flows";
+import { normalizePhone } from "@/lib/dispatch/normalize";
 
 /**
  * The dispatch messaging engine. A tick (every minute, from the database's
@@ -68,6 +79,10 @@ interface Ctx {
   byPhone: Map<string, DriverLite>;
   summary: Record<string, number>;
   problems: string[];
+  /** Custom flows that aren't off, and the env they decide in. */
+  flows: Flow[];
+  flowModes: Map<string, FeatureMode>;
+  flowEnv: FlowEnv;
 }
 
 const bump = (ctx: Ctx, k: string, n = 1) => (ctx.summary[k] = (ctx.summary[k] ?? 0) + n);
@@ -81,7 +96,11 @@ function zoneFor(ctx: Ctx, d: DriverLite | null | undefined): string {
   return (st && ctx.settings.stateTimezones[st]) || ctx.settings.timezone;
 }
 
-function modeOf(ctx: Ctx, kind: string): FeatureMode {
+/** Kinds a custom flow sends; their switch is the flow's own (meta.flowId). */
+export const FLOW_KINDS = new Set(["flow", "flow_alert", "flow_note"]);
+
+function modeOf(ctx: Ctx, kind: string, meta?: Record<string, unknown> | null): FeatureMode {
+  if (FLOW_KINDS.has(kind)) return ctx.flowModes.get(String(meta?.flowId ?? "")) ?? "off";
   const f = KIND_FEATURE[kind];
   return f ? ctx.features[f] : "live";
 }
@@ -94,7 +113,7 @@ function modeOf(ctx: Ctx, kind: string): FeatureMode {
 async function plan(ctx: Ctx, rows: Planned[]): Promise<string[]> {
   const values: NewMessage[] = [];
   for (const { skipReason, ...r } of rows) {
-    const mode = modeOf(ctx, r.kind);
+    const mode = modeOf(ctx, r.kind, r.meta);
     if (mode === "off") continue;
     values.push({
       ...r,
@@ -288,8 +307,25 @@ async function readInbox(ctx: Ctx) {
       );
     }
 
+    // Custom flows on texts. A flow that answers the driver stands in for the
+    // standard auto-reply, so the driver never gets two answers to one text.
+    let answeredByFlow = false;
+    if (driver && intent !== "stop" && ctx.now.getTime() - t.at.getTime() < REPLY_MAX_AGE_MS && ctx.flows.length) {
+      const fires = firesForEvent(
+        // A plain "thanks" only triggers flows that look for words.
+        ctx.flows.filter((f) => intent !== "courtesy" || (f.trigger.type === "text_received" && f.trigger.match === "keywords")),
+        { kind: "text", id: t.id, at: t.at, driver, text: t.text, phone: t.phone },
+        ctx.flowEnv,
+      );
+      await planFires(ctx, fires);
+      answeredByFlow = fires.some(
+        (f) => f.flow.trigger.type === "text_received" && f.flow.trigger.replaceAutoReply && f.flow.actions.some((a) => a.type === "text_driver"),
+      );
+    }
+
     // Courtesy reply, after a grace period in which a person may answer first.
     if (
+      !answeredByFlow &&
       ctx.features.autoReply !== "off" &&
       intent !== "courtesy" &&
       intent !== "stop" &&
@@ -359,6 +395,11 @@ async function readMissedCalls(ctx: Ctx) {
     ]);
     if (!callId) continue;
     bump(ctx, "missed_calls");
+    if (driver && ctx.flows.length && ctx.now.getTime() - c.at.getTime() <= 15 * MIN) {
+      await step(ctx, "Custom flows", () =>
+        planFires(ctx, firesForEvent(ctx.flows, { kind: "call", id: c.id, at: c.at, driver, phone: c.from }, ctx.flowEnv)),
+      );
+    }
     if (ctx.features.missedCall === "off") continue;
     const local = zonedParts(c.at, ctx.settings.timezone);
     if (local.hour >= ctx.settings.missedCallCutoffHour) continue;
@@ -554,6 +595,181 @@ async function sendChatRows(ctx: Ctx, ids: string[], text: string) {
   }
 }
 
+// ─── Custom flows ───────────────────────────────────────────────────────
+
+async function flowHitRecently(ctx: Ctx, flowId: string, driverId: string, key: string, minutes: number) {
+  const [row] = await db()
+    .select({ id: schema.dispatchMessages.id })
+    .from(schema.dispatchMessages)
+    .where(
+      and(
+        eq(schema.dispatchMessages.workspaceId, ctx.workspaceId),
+        eq(schema.dispatchMessages.driverId, driverId),
+        sql`${schema.dispatchMessages.meta}->>'flowId' = ${flowId}`,
+        sql`${schema.dispatchMessages.dedupKey} not like ${key + ":%"}`,
+        gt(schema.dispatchMessages.createdAt, new Date(ctx.now.getTime() - minutes * MIN)),
+      ),
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
+async function flowTextsToday(ctx: Ctx, driverId: string, zone: string) {
+  const local = zonedParts(ctx.now, zone);
+  const [{ n }] = await db()
+    .select({ n: sql<number>`count(*)::int` })
+    .from(schema.dispatchMessages)
+    .where(
+      and(
+        eq(schema.dispatchMessages.workspaceId, ctx.workspaceId),
+        eq(schema.dispatchMessages.driverId, driverId),
+        eq(schema.dispatchMessages.kind, "flow"),
+        inArray(schema.dispatchMessages.status, ["scheduled", "sending", "sent", "shadow"]),
+        gt(schema.dispatchMessages.createdAt, zonedInstant(local.ymd, 0, zone)),
+      ),
+    );
+  return n;
+}
+
+/** Turns flows that fired into messages (and notes). Dedup keys make a repeat tick a no-op. */
+async function planFires(ctx: Ctx, fires: FlowFire[]) {
+  for (const fire of fires) {
+    const { flow, driver } = fire;
+    if (driver && flow.cooldownMinutes > 0 && (await flowHitRecently(ctx, flow.id, driver.id, fire.key, flow.cooldownMinutes))) {
+      bump(ctx, "flow_cooldown");
+      continue;
+    }
+    const meta: Record<string, unknown> = { flowId: flow.id, flowName: flow.name, ...fire.meta };
+    const answerable = fire.meta.event === "text" || fire.meta.event === "missed_call";
+    const full = driver && flow.actions.some((a) => a.type === "text_driver")
+      ? (await flowTextsToday(ctx, driver.id, zoneFor(ctx, driver as DriverLite))) >= DAILY_TEXTS_PER_DRIVER
+      : false;
+    const rows: Planned[] = [];
+    const notes: { key: string; body: string }[] = [];
+    flow.actions.forEach((a, i) => {
+      const base = `${fire.key}:a${i}`;
+      if (a.type === "text_driver") {
+        if (!driver) return;
+        // Texts answering a driver wait like auto-replies, so a person can answer first.
+        const grace = answerable ? ctx.settings.autoReplyDelaySeconds * 1000 : 0;
+        const sendAfter = new Date(Math.max(ctx.now.getTime(), fire.at.getTime() + Math.max(grace, a.delayMinutes * MIN)));
+        const skip = driverSkip(driver as DriverLite) ?? (full ? `Daily limit of ${DAILY_TEXTS_PER_DRIVER} flow texts reached` : null);
+        bilingualParts(a.message, lang(driver as DriverLite), fire.vars).forEach((body, p) =>
+          rows.push({
+            direction: "out",
+            channel: "sms",
+            kind: "flow",
+            driverId: driver.id,
+            phone: driver.phone,
+            body,
+            language: lang(driver as DriverLite),
+            dedupKey: `${base}:${p}`,
+            sendAfter,
+            expiresAt: new Date(sendAfter.getTime() + 30 * MIN),
+            meta: answerable ? { ...meta, since: fire.at.toISOString(), answerable: true } : meta,
+            ...(skip ? { skipReason: skip } : {}),
+          }),
+        );
+      } else if (a.type === "notify_team") {
+        rows.push({
+          direction: "out",
+          channel: "chat",
+          kind: "flow_alert",
+          driverId: driver?.id ?? null,
+          body: `⚙️ **${flow.name}** — ${fill(a.message, fire.vars)}`.slice(0, 1500),
+          dedupKey: base,
+          meta,
+          ...(ctx.settings.dispatchChatId ? {} : { skipReason: "No team chat is set in Automations" }),
+        });
+      } else if (a.type === "text_phones") {
+        for (const raw of a.phones) {
+          const phone = normalizePhone(raw);
+          if (!phone) continue;
+          rows.push({
+            direction: "out",
+            channel: "sms",
+            kind: "flow",
+            phone,
+            body: fill(a.message, fire.vars).slice(0, 1000),
+            dedupKey: `${base}:${digits(phone)}`,
+            meta: { ...meta, about: driver?.id ?? null },
+          });
+        }
+      } else if (a.type === "add_note" && driver) {
+        notes.push({ key: base, body: fill(a.message, fire.vars).slice(0, 1000) });
+      }
+    });
+    const ids = await plan(ctx, rows);
+    // Notes: the message row is the claim (dedup); the note is written only for a new, live one.
+    let noted = 0;
+    for (const n of notes) {
+      const live = flow.mode === "live";
+      const [id] = await plan(ctx, [
+        { direction: "out", channel: "note", kind: "flow_note", driverId: driver!.id, body: n.body, dedupKey: n.key, meta, ...(live ? { status: "sent", sentAt: ctx.now } : {}) },
+      ]);
+      if (id && live) {
+        await db().insert(schema.driverEvents).values({
+          workspaceId: ctx.workspaceId,
+          driverId: driver!.id,
+          kind: "note",
+          body: n.body,
+          meta: { flowId: flow.id, flowName: flow.name, source: "flow" },
+        });
+      }
+      if (id) noted++;
+    }
+    if (ids.length + noted > 0) {
+      bump(ctx, "flow_fired");
+      await db()
+        .update(schema.dispatchFlows)
+        .set({ lastFiredAt: ctx.now, fireCount: sql`${schema.dispatchFlows.fireCount} + 1` })
+        .where(eq(schema.dispatchFlows.id, flow.id));
+    }
+  }
+}
+
+async function planFlowTrips(ctx: Ctx) {
+  if (!ctx.flows.some((f) => ["before_pickup", "after_dropoff", "trip_status"].includes(f.trigger.type))) return;
+  const today = zonedParts(ctx.now, ctx.settings.timezone).ymd;
+  const trips = await db()
+    .select({
+      id: schema.trips.id,
+      tripDate: schema.trips.tripDate,
+      run: schema.trips.run,
+      start: schema.trips.start,
+      end: schema.trips.end,
+      status: schema.trips.status,
+      statusChangedAt: schema.trips.statusChangedAt,
+      driverId: schema.trips.driverId,
+      driverName: schema.trips.driverName,
+    })
+    .from(schema.trips)
+    .where(and(eq(schema.trips.workspaceId, ctx.workspaceId), eq(schema.trips.tripDate, today)));
+  await planFires(ctx, firesForTrips(ctx.flows, trips, ctx.flowEnv));
+}
+
+async function planFlowSchedules(ctx: Ctx) {
+  if (!ctx.flows.some((f) => f.trigger.type === "schedule")) return;
+  // Applicants still in Contractor Compliance aren't drivers yet.
+  const drivers = ctx.drivers.filter((d) => !(d.status === "onboarding" && !d.mdd));
+  await planFires(ctx, firesForSchedule(ctx.flows, drivers, ctx.flowEnv));
+}
+
+/** Flows driven by runs and the clock (texts and calls fire from the inbox). Plans only; the outbox sends. */
+export async function planClockFlows(ctx: Ctx) {
+  await planFlowTrips(ctx);
+  await planFlowSchedules(ctx);
+}
+
+/** The flows that aren't off, ready for the engine. */
+export async function loadFlows(workspaceId: string): Promise<Flow[]> {
+  const rows = await db()
+    .select()
+    .from(schema.dispatchFlows)
+    .where(and(eq(schema.dispatchFlows.workspaceId, workspaceId), inArray(schema.dispatchFlows.mode, ["shadow", "live"])));
+  return rows.map((r) => ({ id: r.id, name: r.name, mode: r.mode as FeatureMode, ...readDefinition(r) }));
+}
+
 // ─── 3. Tips and broadcasts ─────────────────────────────────────────────
 
 function textableDrivers(ctx: Ctx) {
@@ -699,7 +915,7 @@ async function finishBroadcasts(ctx: Ctx) {
 
 const PRIORITY = sql`case
   when ${schema.dispatchMessages.kind} in ('escalation','manual','test','auto_reply','missed_call_text','relay') then 0
-  when ${schema.dispatchMessages.kind} in ('reminder','close_nudge') then 1
+  when ${schema.dispatchMessages.kind} in ('reminder','close_nudge','flow','flow_alert') then 1
   else 2 end`;
 const PACED = new Set(["tip", "broadcast"]);
 const ANSWERABLE = new Set(["auto_reply", "missed_call_text"]);
@@ -791,17 +1007,17 @@ async function processOutbox(ctx: Ctx, deadline: number) {
         bump(ctx, "expired");
         continue;
       }
-      const mode = modeOf(ctx, m.kind);
+      const mode = modeOf(ctx, m.kind, m.meta);
       if (mode !== "live") {
         await settle(mode === "shadow" ? { status: "shadow" } : { status: "skipped", error: "Automation turned off" });
         continue;
       }
-      if (m.driverId && KIND_FEATURE[m.kind] && ctx.byId.get(m.driverId)?.smsOptOut) {
+      if (m.driverId && (KIND_FEATURE[m.kind] || FLOW_KINDS.has(m.kind)) && ctx.byId.get(m.driverId)?.smsOptOut) {
         await settle({ status: "skipped", error: "Driver opted out of texts" });
         continue;
       }
       const since = typeof m.meta?.since === "string" ? new Date(m.meta.since) : null;
-      if (ANSWERABLE.has(m.kind) && m.phone && since && (await someoneReplied(ctx, m.phone, since))) {
+      if ((ANSWERABLE.has(m.kind) || m.meta?.answerable === true) && m.phone && since && (await someoneReplied(ctx, m.phone, since))) {
         await settle({ status: "skipped", error: "Someone on the team already replied" });
         bump(ctx, "answered_by_human");
         continue;
@@ -867,21 +1083,43 @@ export async function buildContext(row: Messaging, now = new Date()): Promise<Ct
   } catch (err) {
     lineError = (err as Error).message;
   }
+  const settings = readSettings(row.settings);
+  const flows = await loadFlows(row.workspaceId);
+  const byId = new Map(drivers.map((d) => [d.id, d]));
+  const zone = (d: { state: string | null } | null | undefined) => {
+    const st = (d?.state ?? "").trim().toUpperCase();
+    return (st && settings.stateTimezones[st]) || settings.timezone;
+  };
+  const flowEnv: FlowEnv = {
+    now,
+    company: ws?.name ?? "",
+    zoneFor: zone,
+    timezone: settings.timezone,
+    isQuiet: (at) => {
+      const p = zonedParts(at, settings.timezone);
+      if (!settings.quietWeekdays.includes(p.weekday)) return false;
+      return p.minutes >= hhmm(settings.quietStart, 5 * 60) && p.minutes <= hhmm(settings.quietEnd, 19 * 60);
+    },
+    byId,
+  };
   return {
     workspaceId: row.workspaceId,
     company: ws?.name ?? "",
     row,
     features: readFeatures(row.features),
-    settings: readSettings(row.settings),
+    settings,
     templates: readTemplates(row.templates),
     now,
     line,
     lineError,
     drivers,
-    byId: new Map(drivers.map((d) => [d.id, d])),
+    byId,
     byPhone,
     summary: {},
     problems: lineError ? [lineError] : [],
+    flows,
+    flowModes: new Map(flows.map((f) => [f.id, f.mode])),
+    flowEnv,
   };
 }
 
@@ -925,6 +1163,7 @@ export async function tickWorkspace(workspaceId: string, now = new Date()) {
     await step(ctx, "Alerts", () => planAlerts(ctx, trips));
     await step(ctx, "Tips", () => planTips(ctx));
     await step(ctx, "Broadcasts", () => startBroadcasts(ctx));
+    await step(ctx, "Custom flows", () => planClockFlows(ctx));
     await step(ctx, "Sending", () => processOutbox(ctx, started + TICK_BUDGET_MS));
     await step(ctx, "Broadcasts", () => finishBroadcasts(ctx));
   } finally {
@@ -947,7 +1186,18 @@ export async function runDispatchTick(now = new Date()) {
     .select({ workspaceId: schema.dispatchMessaging.workspaceId, features: schema.dispatchMessaging.features })
     .from(schema.dispatchMessaging)
     .where(isNotNull(schema.dispatchMessaging.workspaceId));
-  const active = rows.filter((r) => Object.values(readFeatures(r.features)).some((m) => m !== "off"));
+  // A workspace with a custom flow on runs too, even with every built-in automation off.
+  const withFlows = new Set(
+    (
+      await db()
+        .selectDistinct({ workspaceId: schema.dispatchFlows.workspaceId })
+        .from(schema.dispatchFlows)
+        .where(inArray(schema.dispatchFlows.mode, ["shadow", "live"]))
+    ).map((r) => r.workspaceId),
+  );
+  const active = rows.filter(
+    (r) => withFlows.has(r.workspaceId) || Object.values(readFeatures(r.features)).some((m) => m !== "off"),
+  );
   const results = [];
   for (const r of active) results.push(await tickWorkspace(r.workspaceId, now));
   return results;

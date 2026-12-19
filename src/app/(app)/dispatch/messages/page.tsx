@@ -1,9 +1,7 @@
 import Link from "next/link";
-import { formatDistanceToNowStrict } from "date-fns";
+import { format, formatDistanceToNowStrict } from "date-fns";
 import { AlertTriangle } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { getWorkspaceContext } from "@/lib/data";
@@ -13,6 +11,11 @@ import { zonedInstant, zonedParts } from "@/lib/dispatch/messaging/clock";
 import { getLogCounts, getMessageLog, getMessagingSetup, tickIsStale } from "@/lib/dispatch/messaging/data";
 import { KindCell, MessageStatus } from "@/components/app/dispatch/messaging/bits";
 import { TextDriverDialog } from "@/components/app/dispatch/messaging/text-driver-dialog";
+import { SubTabs } from "@/components/app/dispatch/dispatch-tabs";
+import { DayInput } from "@/components/app/dispatch/day-input";
+import { FilterPills } from "@/components/app/dispatch/view-bits";
+import { LeadsFilter } from "@/components/app/leads-filter";
+import { LeadsSearch } from "@/components/app/leads-search";
 
 export const dynamic = "force-dynamic";
 
@@ -23,9 +26,8 @@ const STATUSES = [
   ["scheduled", "Queued"],
   ["failed", "Failed"],
   ["skipped", "Not sent"],
-  ["shadow", "Shadow"],
+  ["shadow", "Test only"],
 ] as const;
-const selectClass = "h-8 rounded-md border bg-background px-2 text-sm";
 
 export default async function MessagesPage({
   searchParams,
@@ -55,25 +57,42 @@ export default async function MessagesPage({
   const anyLive = Object.values(setup.features).some((m) => m !== "off");
   const stale = Boolean(setup.lastTickAt) && tickIsStale(setup.lastTickAt);
 
-  const stats = [
-    { label: "Sent", value: counts.sent, href: `?day=${day}&status=sent` },
-    { label: "Received", value: counts.received, href: `?day=${day}&dir=in` },
-    { label: "Queued", value: counts.scheduled, href: `?day=${day}&status=scheduled` },
-    { label: "Failed", value: counts.failed, href: `?day=${day}&status=failed`, bad: counts.failed > 0 },
-    ...(counts.shadow ? [{ label: "Shadow", value: counts.shadow, href: `?day=${day}&status=shadow` }] : []),
+  const base = (extra: Record<string, string>) => {
+    const p = new URLSearchParams({ ...(day !== today ? { day } : {}), ...(kind ? { kind } : {}), ...(q ? { q } : {}), ...(bc ? { bc } : {}), ...extra });
+    const qs = p.toString();
+    return qs ? `/dispatch/messages?${qs}` : "/dispatch/messages";
+  };
+  const show = dir === "in" ? "in" : status ?? "all";
+  const pills = [
+    { key: "all", label: "All", href: base({}) },
+    { key: "in", label: "Received", count: counts.received, href: base({ dir: "in" }) },
+    { key: "sent", label: "Sent", count: counts.sent, href: base({ status: "sent" }) },
+    { key: "scheduled", label: "Queued", count: counts.scheduled, href: base({ status: "scheduled" }) },
+    { key: "failed", label: "Failed", count: counts.failed, warn: true, href: base({ status: "failed" }) },
+    ...(counts.shadow ? [{ key: "shadow", label: "Test only", count: counts.shadow, href: base({ status: "shadow" }) }] : []),
   ];
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SubTabs
+          items={[
+            { href: "/dispatch/messages", label: "Log" },
+            { href: "/dispatch/broadcasts", label: "Broadcasts" },
+          ]}
+        />
+        <TextDriverDialog />
+      </div>
+
       {(!anyLive || setup.lastTickError || stale) && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
             {!anyLive ? (
-              <p>Every automation is off — nothing is read or sent on its own yet.</p>
+              <p>Automations are off, so nothing is read or sent on its own. Texts you send by hand still go out.</p>
             ) : stale ? (
               <p>
-                The automations last ran {formatDistanceToNowStrict(setup.lastTickAt!, { addSuffix: true })}; they should run
+                Automations last ran {formatDistanceToNowStrict(setup.lastTickAt!, { addSuffix: true })}; they should run
                 every minute.
               </p>
             ) : (
@@ -86,65 +105,31 @@ export default async function MessagesPage({
         </div>
       )}
 
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {stats.map((s) => (
-            <Link
-              key={s.label}
-              href={s.href}
-              className="min-w-24 rounded-lg border bg-card px-3 py-2 transition-colors hover:bg-muted/50"
-            >
-              <p className="text-xs text-muted-foreground">{s.label}</p>
-              <p className={cn("text-lg font-semibold tabular-nums", s.bad && "text-red-700 dark:text-red-400")}>{s.value}</p>
-            </Link>
-          ))}
-        </div>
-        <TextDriverDialog />
-      </div>
-
       <Card>
         <CardHeader className="gap-3">
           <div>
-            <CardTitle>Messages</CardTitle>
+            <CardTitle>{day === today ? "Today on the line" : format(new Date(`${day}T12:00:00Z`), "EEEE, MMMM d")}</CardTitle>
             <CardDescription>
-              Everything on the dispatch line{setup.sender?.phone ? ` (${displayPhone(setup.sender.phone)})` : ""}: texts
-              in and out, missed calls and team-chat posts, newest first.
+              Texts in and out{setup.sender?.phone ? ` on ${displayPhone(setup.sender.phone)}` : ""}, missed calls and team-chat posts, newest first.
             </CardDescription>
           </div>
-          <form className="flex flex-wrap items-center gap-2" method="get">
-            <Input type="date" name="day" defaultValue={day} className="h-8 w-auto" aria-label="Day" />
-            {bc && <input type="hidden" name="bc" value={bc} />}
-            <select name="dir" defaultValue={dir ?? ""} className={selectClass} aria-label="Direction">
-              <option value="">In and out</option>
-              <option value="in">Incoming</option>
-              <option value="out">Outgoing</option>
-            </select>
-            <select name="kind" defaultValue={kind ?? ""} className={selectClass} aria-label="Type">
-              <option value="">Every type</option>
-              {KINDS.map((k) => (
-                <option key={k} value={k}>
-                  {KIND_LABEL[k] ?? k}
-                </option>
-              ))}
-            </select>
-            <select name="status" defaultValue={status ?? ""} className={selectClass} aria-label="Status">
-              <option value="">Any status</option>
-              {STATUSES.map(([k, l]) => (
-                <option key={k} value={k}>
-                  {l}
-                </option>
-              ))}
-            </select>
-            <Input name="q" defaultValue={q ?? ""} placeholder="Driver, number or text" className="h-8 w-56" />
-            <Button size="sm" type="submit" variant="secondary">
-              Filter
-            </Button>
-            {(dir || kind || status || q || bc || day !== today) && (
-              <Link href="/dispatch/messages" className="text-xs text-muted-foreground underline underline-offset-2">
-                Clear
-              </Link>
-            )}
-          </form>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <FilterPills label="Show" active={show} pills={pills} />
+            <div className="flex flex-wrap items-center gap-2">
+              <DayInput value={day} today={today} />
+              <LeadsFilter
+                param="kind"
+                icon="source"
+                title="Type"
+                allLabel="Every type"
+                activeValue={kind}
+                options={KINDS.map((k) => ({ value: k, label: KIND_LABEL[k] ?? k }))}
+              />
+              <div className="w-full sm:w-56">
+                <LeadsSearch initialValue={q ?? ""} />
+              </div>
+            </div>
+          </div>
         </CardHeader>
         <CardContent>
           {rows.length ? (
@@ -193,7 +178,9 @@ export default async function MessagesPage({
               </TableBody>
             </Table>
           ) : (
-            <p className="py-10 text-center text-sm text-muted-foreground">No messages for this day and filter.</p>
+            <p className="py-10 text-center text-sm text-muted-foreground">
+              {dir || kind || status || q ? "Nothing matches these filters." : "No messages this day."}
+            </p>
           )}
         </CardContent>
       </Card>

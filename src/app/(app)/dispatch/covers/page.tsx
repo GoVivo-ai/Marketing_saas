@@ -9,6 +9,7 @@ import { addDays, driversByIds, getCovers, todayPacific } from "@/lib/dispatch/d
 import { LeadsSearch } from "@/components/app/leads-search";
 import { Pagination } from "@/components/app/pagination";
 import { CoverFormDialog } from "@/components/app/dispatch/cover-form-dialog";
+import { FilterPills, PillDivider } from "@/components/app/dispatch/view-bits";
 
 export const dynamic = "force-dynamic";
 
@@ -65,9 +66,9 @@ export default async function CoversPage({
       <CardHeader>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <CardTitle>Absences & covers</CardTitle>
+            <CardTitle>Absences</CardTitle>
             <CardDescription>
-              Drivers call instead of declining; every call lands here with its rescue driver and pay. {total}{" "}
+              Every driver who called in, with the rescue driver and the pay. {total}{" "}
               {total === 1 ? "record" : "records"}.
             </CardDescription>
           </div>
@@ -79,31 +80,21 @@ export default async function CoversPage({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1 pt-2">
-          {PERIODS.map((p) => (
-            <Link
-              key={p.key}
-              href={href({ period: p.key, page: null })}
-              className={cn(
-                "rounded-full border px-2.5 py-0.5 text-xs",
-                p.key === period ? "border-foreground bg-foreground text-background" : "text-muted-foreground hover:bg-accent",
-              )}
-            >
-              {p.label}
-            </Link>
-          ))}
-          <span className="mx-1 h-4 w-px bg-border" />
-          {[null, "open", "covered", "uncovered"].map((s) => (
-            <Link
-              key={s ?? "any"}
-              href={href({ status: s, page: null })}
-              className={cn(
-                "rounded-full border px-2.5 py-0.5 text-xs",
-                s === status ? "border-foreground bg-foreground text-background" : "text-muted-foreground hover:bg-accent",
-              )}
-            >
-              {s ? STATUS_LABEL[s] : "Any status"}
-            </Link>
-          ))}
+          <FilterPills
+            label="Period"
+            active={period}
+            pills={PERIODS.map((p) => ({ key: p.key, label: p.label, href: href({ period: p.key, page: null }) }))}
+          />
+          <PillDivider />
+          <FilterPills
+            label="Status"
+            active={status ?? "any"}
+            pills={[null, "open", "covered", "uncovered"].map((s) => ({
+              key: s ?? "any",
+              label: s ? STATUS_LABEL[s] : "Any status",
+              href: href({ status: s, page: null }),
+            }))}
+          />
         </div>
       </CardHeader>
       <CardContent>

@@ -20,7 +20,7 @@ import { DriverPicker, type PickedDriver } from "../driver-picker";
 import { SmsField } from "./sms-field";
 
 /** Text one driver from the dispatch line; it lands in the log like any other. */
-export function TextDriverDialog({ driver, size = "sm" }: { driver?: PickedDriver | null; size?: "sm" | "xs" }) {
+export function TextDriverDialog({ driver, size = "sm", label }: { driver?: PickedDriver | null; size?: "sm" | "xs"; label?: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<PickedDriver | null>(driver ?? null);
@@ -50,7 +50,7 @@ export function TextDriverDialog({ driver, size = "sm" }: { driver?: PickedDrive
         render={
           <Button size={size} variant="outline">
             <MessageSquarePlus className="h-3.5 w-3.5" />
-            Text {driver ? "driver" : "a driver"}
+            {label ?? `Text ${driver ? "driver" : "a driver"}`}
           </Button>
         }
       />
